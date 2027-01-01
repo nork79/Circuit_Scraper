@@ -2,6 +2,10 @@
 
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Camera/WorkbenchCameraPawn.h"
+#include "Camera/CameraComponent.h"
+#include "Workbench/WorkbenchBenchActor.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Circuit/CircuitGraphComponent.h"
 #include "Core/WorkbenchPlayerController.h"
@@ -48,6 +52,142 @@ bool FReworkPanelTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorkbenchWorkspaceTest, "CircuitScraper.Workbench.Workspaces",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWorkbenchWorkspaceTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("World"), World)) return false;
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	auto* Room = World->SpawnActor<AWorkbenchBenchActor>();
+	auto* PC = World->SpawnActor<AWorkbenchPlayerController>();
+	if (!TestNotNull(TEXT("Room"), Room) || !TestNotNull(TEXT("Controller"), PC)) return false;
+	auto Part = [Room](const TCHAR* Name)
+	{
+		return Cast<UStaticMeshComponent>(Room->GetDefaultSubobjectByName(Name));
+	};
+	auto* Winter = Part(TEXT("LvivPanorama"));
+	auto* Night = Part(TEXT("TokyoPanorama"));
+	auto* Screen = Part(TEXT("NervConsoleScreen"));
+	auto* Computer = Part(TEXT("PCScreen"));
+	auto* Desk = Part(TEXT("PCDesktop"));
+	auto* Wardrobe = Part(TEXT("Wardrobe"));
+	auto* Door = Part(TEXT("HallDoor"));
+	auto* Heater = Part(TEXT("HeatingRiser"));
+	auto* DeskChair = Part(TEXT("DeskChairSeat"));
+	auto* PCChair = Part(TEXT("PCChairSeatShell"));
+	auto* Mat = Part(TEXT("ESDMatBase"));
+	if (!TestNotNull(TEXT("Apartment window"), Winter) || !TestNotNull(TEXT("Lab window"), Night) ||
+		!TestNotNull(TEXT("PC screen"), Computer) || !TestNotNull(TEXT("PC desk"), Desk) ||
+		!TestNotNull(TEXT("Wardrobe"), Wardrobe) || !TestNotNull(TEXT("Hall door"), Door) ||
+		!TestNotNull(TEXT("Heating riser"), Heater) || !TestNotNull(TEXT("Desk chair"), DeskChair) ||
+		!TestNotNull(TEXT("PC chair"), PCChair) || !TestNotNull(TEXT("Console"), Screen) ||
+		!TestNotNull(TEXT("Work mat"), Mat)) return false;
+	TestTrue(TEXT("Computer is right of the repair mat"), Computer->GetComponentLocation().X > Mat->GetComponentLocation().X);
+	TestTrue(TEXT("Heater is in the back right"), Heater->GetComponentLocation().X > Mat->GetComponentLocation().X
+		&& Heater->GetComponentLocation().Y > Desk->GetComponentLocation().Y);
+	TestTrue(TEXT("Wardrobe is next to the hall door"),
+		FMath::Abs(Wardrobe->GetComponentLocation().Y - Door->GetComponentLocation().Y) < 30.0
+		&& FMath::Abs(Wardrobe->GetComponentLocation().X - Door->GetComponentLocation().X) < 120.0);
+	TestNull(TEXT("Window has no curtain rail"), Part(TEXT("CurtainRail")));
+	TestTrue(TEXT("Starts in Lviv"), PC->GetWorkbench() == Room && Room->GetWorkspace() == EWorkbenchWorkspace::Lviv);
+	PC->SetSceneBrightness(0.45f);
+	for (auto Workspace : {EWorkbenchWorkspace::Tokyo, EWorkbenchWorkspace::Lviv})
+	{
+		Room->SetWorkspace(Workspace);
+		const bool bLviv = Workspace == EWorkbenchWorkspace::Lviv;
+		TestTrue(TEXT("Only selected room visible"), Winter->IsVisible() == bLviv && Night->IsVisible() != bLviv
+			&& Screen->IsVisible() != bLviv && Mat->IsVisible());
+		TestTrue(TEXT("Only active glass blocks movement"), Winter->IsCollisionEnabled() == bLviv &&
+			Night->IsCollisionEnabled() != bLviv && !Screen->IsCollisionEnabled());
+		TestTrue(TEXT("Computer belongs to apartment"), Computer->IsVisible() == bLviv && Desk->IsCollisionEnabled() == bLviv);
+		TestTrue(TEXT("Chairs belong to apartment"), DeskChair->IsVisible() == bLviv && DeskChair->IsCollisionEnabled() == bLviv
+			&& PCChair->IsVisible() == bLviv && PCChair->IsCollisionEnabled() == bLviv);
+		TestEqual(TEXT("Retains brightness"), PC->GetSceneBrightness(), 0.45f);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorkbenchWalkTest, "CircuitScraper.Workbench.Walk",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWorkbenchWalkTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("World"), World)) return false;
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	auto* Room = World->SpawnActor<AWorkbenchBenchActor>();
+	auto* Board = World->SpawnActor<AMotherboardActor>();
+	if (!TestNotNull(TEXT("Board"), Board)) return false;
+	Board->DispatchBeginPlay();
+	auto* Pawn = World->SpawnActor<AWorkbenchCameraPawn>();
+	if (!TestNotNull(TEXT("Room"), Room) || !TestNotNull(TEXT("Pawn"), Pawn)) return false;
+	Pawn->DispatchBeginPlay();
+	Pawn->FocusOnPoint(FVector(8, -5, 0), 18.0f);
+	Pawn->Tick(0.2f);
+	const FVector Focus = Pawn->GetActorLocation();
+	auto* Lens = Pawn->FindComponentByClass<UCameraComponent>();
+	if (!TestNotNull(TEXT("Camera"), Lens)) return false;
+
+	Pawn->SetRoomOverviewView();
+	const FVector ApartmentStart = Pawn->GetActorLocation();
+	Pawn->AddOrbitDelta(0, 180);
+	Pawn->Tick(0.016f);
+	TestTrue(TEXT("Look up without orbiting"), Pawn->GetCurrentPitch() > 88 &&
+		Pawn->GetActorLocation().Equals(ApartmentStart) && Pawn->GetCurrentArmLength() == 0);
+	TestTrue(TEXT("Wide field of view"), Lens->FieldOfView > 75);
+	auto Step = [Pawn, Board](float Right, float Forward, float Distance)
+	{
+		Pawn->Walk(FVector2D(Right, Forward), Distance / 150.0f, Board);
+		Pawn->Tick(0.016f);
+	};
+	Step(-1, 0, 150);
+	TestTrue(TEXT("Wardrobe next to door blocks walking"), FMath::IsNearlyEqual(Pawn->GetActorLocation().X, 52.0, 4.0));
+	Step(1, 0, 260);
+	TestTrue(TEXT("Heater stops player before the back right wall"),
+		FMath::IsNearlyEqual(Pawn->GetActorLocation().X, 244.0, 4.0));
+	Step(-1, 0, 120);
+	Step(0, 1, 300);
+	TestTrue(TEXT("Window accessible down the aisle between desk and PC"),
+		FMath::IsNearlyEqual(Pawn->GetActorLocation().Y, -41.0, 3.0));
+	Step(0, -1, 50);
+	Step(1, 0, 150);
+	TestTrue(TEXT("PC chair and desk block walking toward right wall"),
+		Pawn->GetActorLocation().X < 210.0);
+	Step(-1, 0, 200);
+	TestTrue(TEXT("Repair desk and chair block walking left"),
+		Pawn->GetActorLocation().X > 0.0);
+
+	Room->SetWorkspace(EWorkbenchWorkspace::Tokyo);
+	Pawn->Tick(0.016f);
+	const FVector Start = Pawn->GetActorLocation();
+	TestTrue(TEXT("Switching while walking returns to the lab aisle"), Start.Equals(FVector(0,132,87)));
+	for (float Side : {-1.0f, 1.0f})
+	{
+		Pawn->SetRoomOverviewView();
+		Step(Side, 0, 115);
+		Step(0, 1, 240);
+		Step(-Side, 0, 115);
+		Step(0, 1, 100);
+		const FVector AtGlass = Pawn->GetActorLocation();
+		TestTrue(TEXT("Reach centre of window and stop inside"), FMath::Abs(AtGlass.X) < 1 &&
+			AtGlass.Y < -125 && AtGlass.Y > -150 && AtGlass.Z == Start.Z);
+		Step(-Side, 0, 115);
+		Step(0, -1, Start.Y - AtGlass.Y);
+		Step(Side, 0, 115);
+		TestTrue(TEXT("Complete a circuit around the desk"), Pawn->GetActorLocation().Equals(Start, 1.0));
+	}
+
+	Room->SetWorkspace(EWorkbenchWorkspace::Lviv);
+	Pawn->Tick(0.016f);
+	TestTrue(TEXT("Restore the apartment aisle"), Pawn->GetActorLocation().Equals(ApartmentStart));
+	Pawn->ReturnToBench();
+	TestTrue(TEXT("Restore macro focus and zoom"), !Pawn->IsWalking() && Pawn->GetActorLocation().Equals(Focus)
+		&& Pawn->GetCurrentArmLength() == 18.0f && Lens->FieldOfView == 45.0f);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWorkbenchControlsTest, "CircuitScraper.Workbench.Controls",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -69,6 +209,14 @@ bool FWorkbenchControlsTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Exposure follows the rescaled slider"), PC->GetSceneExposureBias(), -3.0f + 2.449f * Level, 0.0001f);
 	}
 	PC->EnsureDefaultInputAssets();
+	for (const auto* Context : {PC->WorkbenchMappingContext.Get(), PC->WalkMappingContext.Get()})
+	{
+		TestTrue(TEXT("Settings available at bench and while walking"),
+			Context->GetMappings().ContainsByPredicate([PC](const FEnhancedActionKeyMapping& Binding)
+			{
+				return Binding.Key == EKeys::O && Binding.Action == PC->IA_Settings;
+			}));
+	}
 	const auto& Keys = PC->WorkbenchMappingContext->GetMappings();
 	TestTrue(TEXT("Tab advances tools"), Keys.ContainsByPredicate([PC](const FEnhancedActionKeyMapping& Mapping)
 	{
@@ -431,6 +579,174 @@ bool FIronWireTest::RunTest(const FString& Parameters)
 	Board->GetPadSolderState(Via, State, Ref, Pin);
 	TestEqual(TEXT("Fresh solder solidifies"), State.MeltFraction, 0.0f);
 	TestFalse(TEXT("Refilled via stays filled"), State.IsCleared());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FThroughHoleBarrelAndLeadTest, "CircuitScraper.Workbench.ThroughHoleBarrelAndLead",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FThroughHoleBarrelAndLeadTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	if (!TestNotNull(TEXT("World"), World)) return false;
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+
+	AMotherboardActor* PlacedBoard = World->SpawnActor<AMotherboardActor>(FVector::ZeroVector, FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Placed board"), PlacedBoard)) return false;
+
+	AMotherboardActor* Board = DuplicateObject<AMotherboardActor>(PlacedBoard, PlacedBoard->GetOuter(), TEXT("PlayBoard_THT"));
+	if (!TestNotNull(TEXT("Duplicated board"), Board)) return false;
+	Board->RegisterAllComponents();
+	Board->DispatchBeginPlay();
+
+	auto* CircleISM = Cast<UInstancedStaticMeshComponent>(Board->GetDefaultSubobjectByName(TEXT("THTPadCircleISM")));
+	auto* RectISM = Cast<UInstancedStaticMeshComponent>(Board->GetDefaultSubobjectByName(TEXT("THTPadRectISM")));
+	auto* LeadISM = Cast<UInstancedStaticMeshComponent>(Board->GetDefaultSubobjectByName(TEXT("THTComponentLeadISM")));
+	if (!TestNotNull(TEXT("THTPadCircleISM"), CircleISM) ||
+		!TestNotNull(TEXT("THTPadRectISM"), RectISM) ||
+		!TestNotNull(TEXT("THTComponentLeadISM"), LeadISM))
+	{
+		return false;
+	}
+	TestEqual(TEXT("Circle pad ISM has no collision"), CircleISM->GetCollisionEnabled(), ECollisionEnabled::NoCollision);
+	TestEqual(TEXT("Rect pad ISM has no collision"), RectISM->GetCollisionEnabled(), ECollisionEnabled::NoCollision);
+	TestEqual(TEXT("Lead ISM has no collision"), LeadISM->GetCollisionEnabled(), ECollisionEnabled::NoCollision);
+	TestTrue(TEXT("Circle pad ISM populated"), CircleISM->GetInstanceCount() > 0);
+	TestTrue(TEXT("Rect pad ISM populated"), RectISM->GetInstanceCount() > 0);
+	TestTrue(TEXT("Lead ISM populated"), LeadISM->GetInstanceCount() > 0);
+
+	constexpr float Dt = 1.0f / 60.0f;
+	FVector C14P1, C14P2, P1P1;
+	if (!TestTrue(TEXT("C14.1 exists"), Board->GetPadWorldLocation(TEXT("C14.1"), C14P1)) ||
+		!TestTrue(TEXT("C14.2 exists"), Board->GetPadWorldLocation(TEXT("C14.2"), C14P2)) ||
+		!TestTrue(TEXT("P1.1 exists"), Board->GetPadWorldLocation(TEXT("P1.1"), P1P1)))
+	{
+		return false;
+	}
+	const int32 PadC14_1 = Board->FindNearestPadIndexAtWorld(C14P1, 0.01f);
+	const int32 PadC14_2 = Board->FindNearestPadIndexAtWorld(C14P2, 0.01f);
+	const int32 PadP1_1 = Board->FindNearestPadIndexAtWorld(P1P1, 0.01f, TEXT("P1"), false);
+	const FVector Via1World = Board->GetActorTransform().TransformPosition(FVector(3.6749f, -6.4375f, Board->GetVisibleSurfaceWorldZ()));
+	const int32 PadVia1 = Board->FindNearestPadIndexAtWorld(Via1World, 0.02f);
+	if (!TestTrue(TEXT("Valid pad indices"), PadC14_1 != INDEX_NONE && PadC14_2 != INDEX_NONE && PadP1_1 != INDEX_NONE && PadVia1 != INDEX_NONE))
+	{
+		return false;
+	}
+
+	TestTrue(TEXT("C14.1 is through-hole"), Board->IsPadThroughHole(PadC14_1));
+	TestTrue(TEXT("C14.2 is through-hole"), Board->IsPadThroughHole(PadC14_2));
+	TestTrue(TEXT("C14.1 drill radius ~0.05 cm"), FMath::IsNearlyEqual(Board->GetPadDrillRadiusCm(PadC14_1), 0.05f, 0.005f));
+	TestTrue(TEXT("C14.1 has lead initially"), Board->IsPadLeadPresent(PadC14_1));
+	TestTrue(TEXT("VIA1 is through-hole"), Board->IsPadThroughHole(PadVia1));
+	TestTrue(TEXT("VIA1 drill radius ~0.025 cm"), FMath::IsNearlyEqual(Board->GetPadDrillRadiusCm(PadVia1), 0.025f, 0.005f));
+	TestFalse(TEXT("VIA1 has no component lead"), Board->IsPadLeadPresent(PadVia1));
+	TestFalse(TEXT("P1.1 is SMD (not through-hole)"), Board->IsPadThroughHole(PadP1_1));
+
+	float SolderAmt = 0.0f, HasLead = 0.0f;
+	bool bLeadVisible = false;
+	TestTrue(TEXT("Initial C14.1 metrics"), Board->GetPadVisualMetrics(PadC14_1, SolderAmt, HasLead, bLeadVisible));
+	TestTrue(TEXT("C14.1 starts filled with visible lead"), FMath::IsNearlyEqual(SolderAmt, 1.0f, 0.01f) && HasLead == 1.0f && bLeadVisible);
+	TestTrue(TEXT("Initial VIA1 metrics"), Board->GetPadVisualMetrics(PadVia1, SolderAmt, HasLead, bLeadVisible));
+	TestTrue(TEXT("VIA1 has no lead instance"), HasLead == 0.0f && !bLeadVisible);
+
+	// Heat and pump-clear C14.1 while leaving C14.2 intact.
+	FName Ref;
+	int32 Heated = INDEX_NONE;
+	for (int32 Frame = 0; Frame < 150; ++Frame)
+	{
+		Board->ApplySolderingIronHeat(C14P1, 350.0f, Dt, Ref, Heated);
+		Board->Tick(Dt);
+	}
+	FString Feedback;
+	TestTrue(TEXT("Pump clears C14.1"), Board->TriggerDesolderPump(C14P1, Ref, Feedback));
+	TestTrue(TEXT("Cleared C14.1 metrics"), Board->GetPadVisualMetrics(PadC14_1, SolderAmt, HasLead, bLeadVisible));
+	TestTrue(TEXT("Cleared C14.1 exposes barrel while keeping separate lead"), SolderAmt <= 0.12f && HasLead == 1.0f && bLeadVisible);
+	TestTrue(TEXT("Intact C14.2 metrics"), Board->GetPadVisualMetrics(PadC14_2, SolderAmt, HasLead, bLeadVisible));
+	TestTrue(TEXT("C14.2 stays intact"), FMath::IsNearlyEqual(SolderAmt, 1.0f, 0.01f) && HasLead == 1.0f && bLeadVisible);
+
+	// Clear C14.2 and extract C14 -> holes are now empty (no lead).
+	for (int32 Frame = 0; Frame < 150; ++Frame)
+	{
+		Board->ApplySolderingIronHeat(C14P2, 350.0f, Dt, Ref, Heated);
+		Board->Tick(Dt);
+	}
+	TestTrue(TEXT("Pump clears C14.2"), Board->TriggerDesolderPump(C14P2, Ref, Feedback));
+	TestTrue(TEXT("Extract C14"), Board->TryExtractComponent(TEXT("C14"), false, Feedback));
+	TestFalse(TEXT("Empty C14.1 has no lead"), Board->IsPadLeadPresent(PadC14_1));
+	TestFalse(TEXT("Empty C14.2 has no lead"), Board->IsPadLeadPresent(PadC14_2));
+	TestTrue(TEXT("Empty C14.1 metrics"), Board->GetPadVisualMetrics(PadC14_1, SolderAmt, HasLead, bLeadVisible));
+	TestTrue(TEXT("Empty C14.1 hides lead instance"), SolderAmt <= 0.12f && HasLead == 0.0f && !bLeadVisible);
+
+	// Reinstall, clear, grab/lift/release onto dry pads -> leads reappear inside cleared holes.
+	TestTrue(TEXT("Reinstall C14"), Board->ReinstallRemovedComponent(TEXT("C14")));
+	for (const FVector& Pos : {C14P1, C14P2})
+	{
+		for (int32 Frame = 0; Frame < 150; ++Frame)
+		{
+			Board->ApplySolderingIronHeat(Pos, 350.0f, Dt, Ref, Heated);
+			Board->Tick(Dt);
+		}
+		TestTrue(TEXT("Clear pad for dry re-seat"), Board->TriggerDesolderPump(Pos, Ref, Feedback));
+	}
+	TestTrue(TEXT("Grab cleared C14"), Board->BeginTweezerGrab(C14P1, false, Feedback));
+	for (int32 Frame = 0; Frame < 20; ++Frame) Board->UpdateTweezerGrab(C14P1, true, false, Dt, Feedback);
+	TestTrue(TEXT("Carrying C14"), Board->IsHoldingComponentWithTweezers());
+	TestFalse(TEXT("While carried, lead is absent from pad"), Board->IsPadLeadPresent(PadC14_1));
+	Board->ReleaseTweezerGrab(C14P1, Feedback);
+	TestTrue(TEXT("Reseated C14 awaiting solder"), Board->GetComponentDesolderSummary(TEXT("C14")).bAwaitingSolder);
+	TestTrue(TEXT("Dry reseated C14.1 shows lead again"), Board->IsPadLeadPresent(PadC14_1));
+	TestTrue(TEXT("Dry reseated C14.1 metrics"), Board->GetPadVisualMetrics(PadC14_1, SolderAmt, HasLead, bLeadVisible));
+	TestTrue(TEXT("Cleared hole with reseated lead differs from empty"), SolderAmt <= 0.12f && HasLead == 1.0f && bLeadVisible);
+
+	// Refill C14, cool completely, flip board -> solder & leads remain visible.
+	for (const FVector& Pos : {C14P1, C14P2})
+	{
+		for (int32 Frame = 0; Frame < 130; ++Frame)
+		{
+			Board->ApplySolderWireFeed(Pos, 350.0f, Dt, Ref, Heated);
+			Board->Tick(Dt);
+		}
+	}
+	for (int32 Frame = 0; Frame < 240; ++Frame) Board->Tick(0.1f);
+	Board->SetBoardFlipped(true, true);
+	FPadSolderState C14State;
+	FName OutRef, OutPin;
+	Board->GetPadSolderState(PadC14_1, C14State, OutRef, OutPin);
+	TestTrue(TEXT("Refilled C14.1 cooled solid"), C14State.MeltFraction == 0.0f && C14State.SolderAmount > 0.9f);
+	TestTrue(TEXT("Flipped refilled C14.1 metrics"), Board->GetPadVisualMetrics(PadC14_1, SolderAmt, HasLead, bLeadVisible));
+	TestTrue(TEXT("Flipped C14.1 retains solder and lead"), SolderAmt > 0.9f && HasLead == 1.0f && bLeadVisible);
+
+	// Verify ASUS board (THT solid cap PC14, SMD PU1.2, and ENIG via).
+	TestTrue(TEXT("Switch to ASUS"), Board->SwitchMotherboard(EMotherboardProfile::ASUS_ROG_Z790));
+	FVector PC14P1, PC14P2, PU1P2;
+	if (!TestTrue(TEXT("PC14.1 exists"), Board->GetPadWorldLocation(TEXT("PC14.1"), PC14P1)) ||
+		!TestTrue(TEXT("PC14.2 exists"), Board->GetPadWorldLocation(TEXT("PC14.2"), PC14P2)) ||
+		!TestTrue(TEXT("PU1.2 exists"), Board->GetPadWorldLocation(TEXT("PU1.2"), PU1P2)))
+	{
+		return false;
+	}
+	const int32 PadPC14_1 = Board->FindNearestPadIndexAtWorld(PC14P1, 0.01f);
+	const int32 PadPC14_2 = Board->FindNearestPadIndexAtWorld(PC14P2, 0.01f);
+	const int32 PadPU1_2 = Board->FindNearestPadIndexAtWorld(PU1P2, 0.01f);
+	const FVector AsusVia1W = Board->GetActorTransform().TransformPosition(FVector(-12.6635f, -10.1294f, Board->GetVisibleSurfaceWorldZ()));
+	const int32 PadAsusVia1 = Board->FindNearestPadIndexAtWorld(AsusVia1W, 0.02f);
+	TestTrue(TEXT("ASUS PC14.1 is through-hole"), Board->IsPadThroughHole(PadPC14_1));
+	TestFalse(TEXT("ASUS PU1.2 is SMD"), Board->IsPadThroughHole(PadPU1_2));
+	TestTrue(TEXT("ASUS VIA1 is through-hole without lead"), Board->IsPadThroughHole(PadAsusVia1) && !Board->IsPadLeadPresent(PadAsusVia1));
+
+	for (const FVector& Pos : {PC14P1, PC14P2})
+	{
+		for (int32 Frame = 0; Frame < 180; ++Frame)
+		{
+			Board->ApplySolderingIronHeat(Pos, 370.0f, Dt, Ref, Heated);
+			Board->Tick(Dt);
+		}
+		TestTrue(TEXT("Pump clears ASUS PC14 pad"), Board->TriggerDesolderPump(Pos, Ref, Feedback));
+	}
+	TestTrue(TEXT("Cleared ASUS PC14.1 keeps lead"), Board->IsPadLeadPresent(PadPC14_1));
+	TestTrue(TEXT("Extract ASUS PC14"), Board->TryExtractComponent(TEXT("PC14"), false, Feedback));
+	TestTrue(TEXT("Empty ASUS PC14.1 metrics"), Board->GetPadVisualMetrics(PadPC14_1, SolderAmt, HasLead, bLeadVisible));
+	TestTrue(TEXT("Empty ASUS PC14.1 hides lead"), SolderAmt <= 0.12f && HasLead == 0.0f && !bLeadVisible);
 	return true;
 }
 

@@ -11,11 +11,18 @@
 #include "InputCoreTypes.h"
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Motherboard/MotherboardActor.h"
 #include "Engine/PostProcessVolume.h"
 #include "Tools/DesolderToolsActor.h"
 #include "Tools/MultimeterActor.h"
 #include "UI/WorkbenchHUD.h"
+#include "Workbench/WorkbenchBenchActor.h"
+
+namespace
+{
+	constexpr TCHAR WorkspaceSection[] = TEXT("CircuitScraper.Workspace");
+}
 
 AWorkbenchPlayerController::AWorkbenchPlayerController()
 {
@@ -28,27 +35,8 @@ void AWorkbenchPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
 
-	bShowMouseCursor = true;
-	bEnableClickEvents = true;
-	bEnableMouseOverEvents = true;
-
-	FInputModeGameAndUI InputMode;
-	InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
-	InputMode.SetHideCursorDuringCapture(false);
-	SetInputMode(InputMode);
-
 	EnsureDefaultInputAssets();
-
-	if (ULocalPlayer* LocalPlayer = GetLocalPlayer())
-	{
-		if (UEnhancedInputLocalPlayerSubsystem* InputSubsystem = LocalPlayer->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>())
-		{
-			if (WorkbenchMappingContext)
-			{
-				InputSubsystem->AddMappingContext(WorkbenchMappingContext, 0);
-			}
-		}
-	}
+	SetWalkInput(false);
 
 	GetMotherboard();
 	GetMultimeter();
@@ -56,7 +44,53 @@ void AWorkbenchPlayerController::BeginPlay()
 	{
 		Tools->AddTickPrerequisiteActor(this);
 	}
-	SetSceneBrightness(SceneBrightness);
+	FString Room;
+	if (GConfig->GetString(WorkspaceSection, TEXT("Room"), Room, GGameUserSettingsIni) && Room == TEXT("Tokyo"))
+	{
+		if (auto* Bench = GetWorkbench()) Bench->SetWorkspace(EWorkbenchWorkspace::Tokyo);
+	}
+	float Brightness = SceneBrightness;
+	GConfig->GetFloat(WorkspaceSection, TEXT("Brightness"), Brightness, GGameUserSettingsIni);
+	SetSceneBrightness(FMath::IsFinite(Brightness) ? Brightness : 1.0f);
+}
+
+void AWorkbenchPlayerController::SaveWorkspaceSettings() const
+{
+	if (const auto* Bench = GetWorkbench())
+	{
+		const bool bTokyo = Bench->GetWorkspace() == EWorkbenchWorkspace::Tokyo;
+		GConfig->SetString(WorkspaceSection, TEXT("Room"), bTokyo ? TEXT("Tokyo") : TEXT("Lviv"), GGameUserSettingsIni);
+	}
+	GConfig->SetFloat(WorkspaceSection, TEXT("Brightness"), SceneBrightness, GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
+}
+
+void AWorkbenchPlayerController::SetPointerMode(bool bFreeLook)
+{
+	bShowMouseCursor = !bFreeLook;
+	bEnableClickEvents = !bFreeLook;
+	bEnableMouseOverEvents = !bFreeLook;
+	if (bFreeLook)
+	{
+		SetInputMode(FInputModeGameOnly());
+	}
+	else
+	{
+		FInputModeGameAndUI InputMode;
+		InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+		InputMode.SetHideCursorDuringCapture(false);
+		SetInputMode(InputMode);
+	}
+}
+
+void AWorkbenchPlayerController::SetWalkInput(bool bWalking)
+{
+	SetPointerMode(bWalking);
+	if (auto* Input = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(GetLocalPlayer()))
+	{
+		Input->RemoveMappingContext(bWalking ? WorkbenchMappingContext : WalkMappingContext);
+		Input->AddMappingContext(bWalking ? WalkMappingContext : WorkbenchMappingContext, 0);
+	}
 }
 
 void AWorkbenchPlayerController::SetupInputComponent()
@@ -67,6 +101,7 @@ void AWorkbenchPlayerController::SetupInputComponent()
 
 	if (UEnhancedInputComponent* EnhancedInput = Cast<UEnhancedInputComponent>(InputComponent))
 	{
+		EnhancedInput->BindAction(IA_Settings, ETriggerEvent::Started, this, &AWorkbenchPlayerController::ToggleBrightnessDrawer);
 		EnhancedInput->BindAction(IA_OrbitHold, ETriggerEvent::Started, this, &AWorkbenchPlayerController::OnOrbitStarted);
 		EnhancedInput->BindAction(IA_OrbitHold, ETriggerEvent::Completed, this, &AWorkbenchPlayerController::OnOrbitEnded);
 		EnhancedInput->BindAction(IA_OrbitHold, ETriggerEvent::Canceled, this, &AWorkbenchPlayerController::OnOrbitEnded);
@@ -146,6 +181,17 @@ void AWorkbenchPlayerController::PlayerTick(float DeltaTime)
 			}
 			WorkbenchHUD->EndMultimeterDialDrag();
 		}
+	}
+
+	if (AWorkbenchCameraPawn* Camera = GetWorkbenchPawn(); Camera && Camera->IsWalking())
+	{
+		if (!bShowMouseCursor)
+		{
+			float X, Y;
+			GetInputMouseDelta(X, Y);
+			Camera->AddOrbitDelta(X, Y);
+		}
+		return;
 	}
 
 	EMultimeterActiveLead HeldLead = EMultimeterActiveLead::Red;
@@ -426,7 +472,21 @@ void AWorkbenchPlayerController::ToggleBrightnessDrawer()
 	if (AWorkbenchHUD* WorkbenchHUD = Cast<AWorkbenchHUD>(GetHUD()))
 	{
 		WorkbenchHUD->ToggleBrightnessDrawer();
+		if (const auto* Camera = GetWorkbenchPawn(); Camera && Camera->IsWalking())
+		{
+			SetPointerMode(!WorkbenchHUD->IsBrightnessDrawerOpen());
+		}
 	}
+}
+
+AWorkbenchBenchActor* AWorkbenchPlayerController::GetWorkbench() const
+{
+	if (!CachedWorkbench.IsValid())
+	{
+		TActorIterator<AWorkbenchBenchActor> It(GetWorld());
+		if (It) CachedWorkbench = *It;
+	}
+	return CachedWorkbench.Get();
 }
 
 void AWorkbenchPlayerController::SetMultimeterMode(EMultimeterMode NewMode)
@@ -765,6 +825,7 @@ void AWorkbenchPlayerController::EnsureDefaultInputAssets()
 	MakeAction(IA_ResetBoard, TEXT("IA_ResetBoard"), EInputActionValueType::Boolean);
 	MakeAction(IA_TopDownView, TEXT("IA_TopDownView"), EInputActionValueType::Boolean);
 	MakeAction(IA_RoomView, TEXT("IA_RoomView"), EInputActionValueType::Boolean);
+	MakeAction(IA_Settings, TEXT("IA_Settings"), EInputActionValueType::Boolean);
 	MakeAction(IA_InspectClick, TEXT("IA_InspectClick"), EInputActionValueType::Boolean);
 	MakeAction(IA_FocusSelected, TEXT("IA_FocusSelected"), EInputActionValueType::Boolean);
 	MakeAction(IA_TogglePower, TEXT("IA_TogglePower"), EInputActionValueType::Boolean);
@@ -833,6 +894,7 @@ void AWorkbenchPlayerController::EnsureDefaultInputAssets()
 		WorkbenchMappingContext->MapKey(IA_ResetCamera, EKeys::Home);
 		WorkbenchMappingContext->MapKey(IA_TopDownView, EKeys::F);
 		WorkbenchMappingContext->MapKey(IA_RoomView, EKeys::V);
+		WorkbenchMappingContext->MapKey(IA_Settings, EKeys::O);
 		WorkbenchMappingContext->MapKey(IA_InspectClick, EKeys::LeftMouseButton);
 		WorkbenchMappingContext->MapKey(IA_FocusSelected, EKeys::SpaceBar);
 		WorkbenchMappingContext->MapKey(IA_TogglePower, EKeys::P);
@@ -857,6 +919,21 @@ void AWorkbenchPlayerController::EnsureDefaultInputAssets()
 		WorkbenchMappingContext->MapKey(IA_NextMotherboard, EKeys::RightBracket);
 		WorkbenchMappingContext->MapKey(IA_ToggleProblemsNav, EKeys::J);
 		WorkbenchMappingContext->MapKey(IA_GenerateRandomProblem, EKeys::K);
+	}
+
+	// Reuse navigation bindings without allowing hidden bench actions during a walk.
+	if (!WalkMappingContext)
+	{
+		WalkMappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Walk"));
+		for (const FEnhancedActionKeyMapping& Binding : WorkbenchMappingContext->GetMappings())
+		{
+			if (Binding.Action == IA_PanKeyboard || Binding.Action == IA_OrbitKeyboard || Binding.Action == IA_InspectClick ||
+				Binding.Action == IA_RoomView || Binding.Action == IA_Settings ||
+				Binding.Action == IA_ResetCamera || Binding.Action == IA_TopDownView)
+			{
+				WalkMappingContext->MapKey(Binding.Action, Binding.Key).Modifiers = Binding.Modifiers;
+			}
+		}
 	}
 }
 
@@ -1132,6 +1209,17 @@ void AWorkbenchPlayerController::UpdateHoverAndProbing()
 
 void AWorkbenchPlayerController::OnInspectClick()
 {
+	if (const auto* Camera = GetWorkbenchPawn(); Camera && Camera->IsWalking())
+	{
+		auto* HUD = Cast<AWorkbenchHUD>(GetHUD());
+		float X, Y;
+		if (HUD && HUD->IsBrightnessDrawerOpen() && GetMousePosition(X, Y))
+		{
+			HUD->HandleSettingsClick(FVector2D(X, Y), this);
+		}
+		return;
+	}
+
 	if (bIsOrbiting || bIsPanning || bIsAdjustingProbeAngle)
 	{
 		return;
@@ -2042,6 +2130,11 @@ void AWorkbenchPlayerController::OnPanKeyboard(const FInputActionValue& Value)
 	{
 		const FVector2D Axis = Value.Get<FVector2D>();
 		const float DeltaTime = GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.016f;
+		if (BenchPawn->IsWalking())
+		{
+			if (!bShowMouseCursor) BenchPawn->Walk(Axis, DeltaTime, GetMotherboard());
+			return;
+		}
 		const float Speed = BenchPawn->KeyboardPanSpeedScale * BenchPawn->GetCurrentArmLength();
 		BenchPawn->AddPanScreenDelta(Axis.X * Speed * DeltaTime, Axis.Y * Speed * DeltaTime);
 	}
@@ -2051,6 +2144,7 @@ void AWorkbenchPlayerController::OnOrbitKeyboard(const FInputActionValue& Value)
 {
 	if (AWorkbenchCameraPawn* BenchPawn = GetWorkbenchPawn())
 	{
+		if (BenchPawn->IsWalking() && bShowMouseCursor) return;
 		const float Axis = Value.Get<float>();
 		const float DeltaTime = GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.016f;
 		BenchPawn->AddOrbitDelta(Axis * BenchPawn->KeyboardOrbitSpeedDegPerSec * DeltaTime, 0.0f);
@@ -2061,6 +2155,10 @@ void AWorkbenchPlayerController::OnResetCamera()
 {
 	if (AWorkbenchCameraPawn* BenchPawn = GetWorkbenchPawn())
 	{
+		if (BenchPawn->IsWalking())
+		{
+			OnRoomView();
+		}
 		BenchPawn->ResetView();
 	}
 }
@@ -2074,6 +2172,10 @@ void AWorkbenchPlayerController::OnTopDownView()
 {
 	if (AWorkbenchCameraPawn* BenchPawn = GetWorkbenchPawn())
 	{
+		if (BenchPawn->IsWalking())
+		{
+			OnRoomView();
+		}
 		BenchPawn->SetTopDownInspectionView();
 	}
 }
@@ -2082,7 +2184,25 @@ void AWorkbenchPlayerController::OnRoomView()
 {
 	if (AWorkbenchCameraPawn* BenchPawn = GetWorkbenchPawn())
 	{
+		if (auto* HUD = Cast<AWorkbenchHUD>(GetHUD()))
+		{
+			HUD->SetBrightnessDrawerOpen(false);
+		}
+		if (BenchPawn->IsWalking())
+		{
+			BenchPawn->ReturnToBench();
+			SetWalkInput(false);
+			ActivateTool(PreviousBenchTool, false);
+			return;
+		}
+
+		PreviousBenchTool = ActiveToolMode;
+		OnInspectClickReleased();
+		ActivateTool(EWorkbenchToolMode::Inspect, false);
+		OnOrbitEnded();
+		OnPanEnded();
 		BenchPawn->SetRoomOverviewView();
+		SetWalkInput(true);
 	}
 }
 

@@ -10,6 +10,7 @@
 class USceneComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
+class UInstancedStaticMeshComponent;
 class UPrimitiveComponent;
 class UPointLightComponent;
 class UMaterialInterface;
@@ -26,6 +27,12 @@ struct FNESPadRecord
 	FVector LocalPos = FVector::ZeroVector;
 	float HalfW = 0.10f;
 	float HalfH = 0.10f;
+	float DrillHalfW = 0.0f;
+	float DrillHalfH = 0.0f;
+	float PadYawDeg = 0.0f;
+	bool bIsRectPad = false;
+	bool bHasPlatedThroughHole = false;
+	bool bIsVia = false;
 	bool bTopSideOnly = false;
 	bool bBottomSideOnly = false;
 
@@ -186,6 +193,18 @@ public:
 	bool GetPadSolderState(int32 PadIndex, FPadSolderState& OutState, FName& OutCompRef, FName& OutPinName) const;
 
 	UFUNCTION(BlueprintPure, Category = "Motherboard|Desolder")
+	bool IsPadThroughHole(int32 PadIndex) const;
+
+	UFUNCTION(BlueprintPure, Category = "Motherboard|Desolder")
+	bool IsPadLeadPresent(int32 PadIndex) const;
+
+	UFUNCTION(BlueprintPure, Category = "Motherboard|Desolder")
+	float GetPadDrillRadiusCm(int32 PadIndex) const;
+
+	UFUNCTION(BlueprintPure, Category = "Motherboard|Desolder")
+	bool GetPadVisualMetrics(int32 PadIndex, float& OutSolderAmount, float& OutHasLead, bool& bOutHasLeadInstanceVisible) const;
+
+	UFUNCTION(BlueprintPure, Category = "Motherboard|Desolder")
 	int32 FindNearestPadIndexAtWorld(const FVector& WorldPos, float MaxRadiusCm = 0.65f, FName FilterComponent = NAME_None, bool bIncludeVias = true) const;
 
 	static constexpr float IronRadiusCm = 0.15f;
@@ -305,6 +324,18 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meshes")
 	TObjectPtr<UStaticMesh> MeshCeramicDisc;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meshes")
+	TObjectPtr<UStaticMesh> MeshCeramicDiscP5;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meshes|Pads")
+	TObjectPtr<UStaticMesh> MeshTHTPadCircle;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meshes|Pads")
+	TObjectPtr<UStaticMesh> MeshTHTPadRect;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meshes|Pads")
+	TObjectPtr<UStaticMesh> MeshTHTLead;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Meshes")
 	TObjectPtr<UStaticMesh> MeshTrimmerCap;
@@ -530,6 +561,12 @@ public:
 	TObjectPtr<UMaterialInterface> SolderJointMaterial;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials|VFX")
+	TObjectPtr<UMaterialInterface> ThroughHolePadMaterial;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials|VFX")
+	TObjectPtr<UMaterialInterface> THTLeadMaterial;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials|VFX")
 	TObjectPtr<UMaterialInterface> FluxPuddleMaterial;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials|VFX")
@@ -546,6 +583,7 @@ private:
 	void EnsureASUSAssetsLoaded();
 	void EnsureBurnVFXAssetsLoaded();
 	void EnsureDesolderAssetsLoaded();
+	void EnsureThroughHoleAssetsLoaded();
 	void InitializeBurnVFXPools();
 	void RestoreCharredComponent();
 	void ResetSmokePuff(int32 Index, bool bStaggerAge);
@@ -553,6 +591,10 @@ private:
 	void TickBurnVFX(float DeltaTime);
 	void InitializeDesolderVisualPools();
 	void InitializePadPhysicalProperties();
+	void GetThroughHoleLeadDimensions(FName CompRef, const FNESPadRecord& Pad, float& OutRxCm, float& OutRyCm, float& OutTopHeightCm, float& OutBottomHeightCm) const;
+	float GetComponentLeadLiftCm(FName CompRef) const;
+	void RebuildThroughHolePadVisuals();
+	void SyncAllThroughHolePadVisuals(bool bForce = false);
 	bool HasSolderOnAllPins(FName Ref) const;
 	void ApplyPadThermalDelta(FPadSolderState& P, float DeltaTempEquiv, float SolidusC, float LiquidusC, float LatentSpanC);
 	void SpawnVacuumDropletBurst(const FVector& PadWorldPos, const FVector& NozzleWorldPos, int32 Count);
@@ -578,6 +620,15 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UStaticMeshComponent> PCBSubstrateMesh;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UInstancedStaticMeshComponent> THTPadCircleISM;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UInstancedStaticMeshComponent> THTPadRectISM;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UInstancedStaticMeshComponent> THTComponentLeadISM;
 
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UStaticMeshComponent> HoverRingMesh;
@@ -686,6 +737,27 @@ private:
 
 	UPROPERTY()
 	TArray<TObjectPtr<UStaticMeshComponent>> PadOverlayMeshes;
+
+	struct FTHTPadVisualBinding
+	{
+		int32 TopPadInstanceIdx = INDEX_NONE;
+		int32 BottomPadInstanceIdx = INDEX_NONE;
+		bool bUsesRectPadISM = false;
+		int32 TopLeadInstanceIdx = INDEX_NONE;
+		int32 BottomLeadInstanceIdx = INDEX_NONE;
+		float LeadRxCm = 0.025f;
+		float LeadRyCm = 0.025f;
+		float LeadTopHeightCm = 0.16f;
+		float LeadBottomHeightCm = 0.11f;
+		float LastSolderAmount = -1.0f;
+		float LastMeltFraction = -1.0f;
+		float LastOxidation = -1.0f;
+		float LastLeadLiftCm = -1.0f;
+		bool bLastHasLead = false;
+		bool bLastPadLifted = false;
+		bool bSyncedOnce = false;
+	};
+	TArray<FTHTPadVisualBinding> PadVisualBindings;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UMaterialInstanceDynamic>> PadOverlayMIDs;

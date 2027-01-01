@@ -11,10 +11,11 @@
 class AWorkbenchPlayerController;
 class AMotherboardActor;
 class AMultimeterActor;
+enum class EWorkbenchWorkspace : uint8;
 struct FSlateFontInfo;
 
 /**
- * Post-Punk Tokyo cyber-lab HUD displaying live rail diagnostics,
+ * Workbench HUD displaying live rail diagnostics,
  * component inspection readout, clever animated left-side Board Bay
  * motherboard swap navigation (toggle button, slim quick-rail, slide-out drawer),
  * and workbench controls.
@@ -25,6 +26,7 @@ class CIRCUITSCRAPER_API AWorkbenchHUD : public AHUD
 	GENERATED_BODY()
 
 public:
+	AWorkbenchHUD();
 	virtual void DrawHUD() override;
 
 	UFUNCTION(BlueprintCallable, Category = "HUD|BoardNav")
@@ -88,6 +90,7 @@ public:
 
 	bool IsPointOverInteractiveUI(const FVector2D& ScreenPos) const;
 	bool HandleMouseClick(const FVector2D& ScreenPos, AWorkbenchPlayerController* PC);
+	bool HandleSettingsClick(const FVector2D& ScreenPos, AWorkbenchPlayerController* PC);
 
 private:
 	struct FUIHitRect
@@ -123,7 +126,7 @@ private:
 
 	void DrawMiniPCBPreview(float X, float Y, float W, float H, EMotherboardProfile Profile, bool bActive);
 	void DrawProblemsIcon(float X, float Y, float W, float H, const FLinearColor& Accent);
-	void DrawBrightnessIcon(float X, float Y, float W, float H, const FLinearColor& Accent);
+	void DrawSettingsIcon(float X, float Y, float W, float H, const FLinearColor& Accent);
 	void DrawMultimeterPanel(
 		float ScreenW,
 		float ScreenH,
@@ -149,7 +152,7 @@ private:
 		const AWorkbenchPlayerController* PC,
 		const AMotherboardActor* Board,
 		UFont* BaseFont);
-	void DrawBrightnessNavigation(
+	void DrawSettings(
 		float ScreenW,
 		float ScreenH,
 		float UIScale,
@@ -204,8 +207,14 @@ private:
 	FUIHitRect FocusFaultButtonRect;
 	TArray<TPair<EProblemDifficultyFilter, FUIHitRect>> DifficultyPillRects;
 
-	// Brightness navigation hit-test regions
-	FUIHitRect BrightnessToggleButtonRect;
+	UPROPERTY()
+	TObjectPtr<UTexture2D> LvivPreview;
+
+	UPROPERTY()
+	TObjectPtr<UTexture2D> TokyoPreview;
+
+	// Settings drawer
+	TArray<TPair<EWorkbenchWorkspace, FUIHitRect>> WorkspaceRects;
 	FUIHitRect BrightnessRailButtonRect;
 	FUIHitRect BrightnessDrawerPanelRect;
 	FUIHitRect BrightnessCloseButtonRect;

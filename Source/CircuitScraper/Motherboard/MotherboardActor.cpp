@@ -2,6 +2,7 @@
 
 #include "Motherboard/MotherboardActor.h"
 #include "Circuit/CircuitGraphComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -83,6 +84,26 @@ AMotherboardActor::AMotherboardActor()
 	PCBSubstrateMesh->SetRelativeLocation(FVector(0.0f, 0.0f, StandoffHeightZ));
 	PCBSubstrateMesh->SetMobility(EComponentMobility::Movable);
 	PCBSubstrateMesh->SetCollisionProfileName(TEXT("BlockAll"));
+
+	THTPadCircleISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("THTPadCircleISM"));
+	THTPadCircleISM->SetupAttachment(BoardRoot);
+	THTPadCircleISM->SetMobility(EComponentMobility::Movable);
+	THTPadCircleISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	THTPadCircleISM->SetCastShadow(false);
+	THTPadCircleISM->NumCustomDataFloats = 10;
+
+	THTPadRectISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("THTPadRectISM"));
+	THTPadRectISM->SetupAttachment(BoardRoot);
+	THTPadRectISM->SetMobility(EComponentMobility::Movable);
+	THTPadRectISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	THTPadRectISM->SetCastShadow(false);
+	THTPadRectISM->NumCustomDataFloats = 10;
+
+	THTComponentLeadISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("THTComponentLeadISM"));
+	THTComponentLeadISM->SetupAttachment(BoardRoot);
+	THTComponentLeadISM->SetMobility(EComponentMobility::Movable);
+	THTComponentLeadISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	THTComponentLeadISM->SetCastShadow(true);
 
 	C1ScorchMarkMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("C1_ScorchMark"));
 	C1ScorchMarkMesh->SetupAttachment(BoardRoot);
@@ -174,6 +195,10 @@ void AMotherboardActor::BeginPlay()
 	if (DynamicPartMeshes.IsEmpty() || PadsByComponent.IsEmpty())
 	{
 		RebuildBoardFromJson();
+	}
+	if (PadVisualBindings.Num() != AllPads.Num())
+	{
+		RebuildThroughHolePadVisuals();
 	}
 	EnsureBurnVFXAssetsLoaded();
 	InitializeBurnVFXPools();
@@ -346,6 +371,30 @@ void AMotherboardActor::EnsureDesolderAssetsLoaded()
 	LoadMatIfNull(FluxPuddleMaterial, TEXT("M_FluxPuddle"));
 	LoadMatIfNull(SolderDropletMaterial, TEXT("M_SolderDroplet"));
 	LoadMatIfNull(ToolReticleMaterial, TEXT("M_ToolReticleRing"));
+}
+
+void AMotherboardActor::EnsureThroughHoleAssetsLoaded()
+{
+	auto LoadMeshIfNull = [](TObjectPtr<UStaticMesh>& Slot, const TCHAR* Path)
+	{
+		if (!Slot)
+		{
+			Slot = LoadObject<UStaticMesh>(nullptr, Path);
+		}
+	};
+	auto LoadMatIfNull = [](TObjectPtr<UMaterialInterface>& Slot, const TCHAR* Path)
+	{
+		if (!Slot)
+		{
+			Slot = LoadObject<UMaterialInterface>(nullptr, Path);
+		}
+	};
+	LoadMeshIfNull(MeshCeramicDiscP5, TEXT("/Game/Meshes/NES/SM_NES_CeramicDisc_P5.SM_NES_CeramicDisc_P5"));
+	LoadMeshIfNull(MeshTHTPadCircle, TEXT("/Game/Meshes/Pads/SM_THT_Pad_Circle.SM_THT_Pad_Circle"));
+	LoadMeshIfNull(MeshTHTPadRect, TEXT("/Game/Meshes/Pads/SM_THT_Pad_Rect.SM_THT_Pad_Rect"));
+	LoadMeshIfNull(MeshTHTLead, TEXT("/Game/Meshes/Pads/SM_THT_Lead.SM_THT_Lead"));
+	LoadMatIfNull(ThroughHolePadMaterial, TEXT("/Game/Materials/M_ThroughHolePad.M_ThroughHolePad"));
+	LoadMatIfNull(THTLeadMaterial, TEXT("/Game/Materials/M_THTLead.M_THTLead"));
 }
 
 void AMotherboardActor::InitializeBurnVFXPools()
@@ -793,6 +842,10 @@ void AMotherboardActor::ClearDynamicComponents()
 	InteractiveDesignators.Empty();
 	AllPads.Empty();
 	PadSolderStates.Empty();
+	PadVisualBindings.Empty();
+	if (THTPadCircleISM) THTPadCircleISM->ClearInstances();
+	if (THTPadRectISM) THTPadRectISM->ClearInstances();
+	if (THTComponentLeadISM) THTComponentLeadISM->ClearInstances();
 	RemovedComponents.Empty();
 	ActiveComponentAnims.Empty();
 	BenchDroppedComponents.Empty();
@@ -908,6 +961,7 @@ void AMotherboardActor::RebuildBoardFromJson()
 	{
 		EnsureASUSAssetsLoaded();
 	}
+	EnsureThroughHoleAssetsLoaded();
 
 	if (PCBSubstrateMesh)
 	{
@@ -1043,6 +1097,49 @@ void AMotherboardActor::RebuildBoardFromJson()
 				double HVal = 0.0;
 				Rec.HalfW = (PO->TryGetNumberField(TEXT("w_cm"), WVal) && WVal > 0.0) ? static_cast<float>(WVal) * 0.5f : 0.10f;
 				Rec.HalfH = (PO->TryGetNumberField(TEXT("h_cm"), HVal) && HVal > 0.0) ? static_cast<float>(HVal) * 0.5f : 0.10f;
+
+				FString PadTypeStr;
+				if (PO->TryGetStringField(TEXT("pad_type"), PadTypeStr))
+				{
+					Rec.bHasPlatedThroughHole = (PadTypeStr == TEXT("thru_hole"));
+				}
+				else
+				{
+					Rec.bHasPlatedThroughHole = IsThroughHoleComponent(Ref);
+				}
+
+				FString PadShapeStr;
+				if (PO->TryGetStringField(TEXT("pad_shape"), PadShapeStr))
+				{
+					Rec.bIsRectPad = (PadShapeStr == TEXT("rect") || PadShapeStr == TEXT("roundrect"));
+				}
+
+				double PadRotDeg = 0.0;
+				if (PO->TryGetNumberField(TEXT("pad_rot_deg"), PadRotDeg))
+				{
+					Rec.PadYawDeg = static_cast<float>(-PadRotDeg);
+				}
+
+				double DWVal = 0.0;
+				double DHVal = 0.0;
+				const bool bHasDrillW = PO->TryGetNumberField(TEXT("drill_w_cm"), DWVal) && DWVal > 0.0;
+				const bool bHasDrillH = PO->TryGetNumberField(TEXT("drill_h_cm"), DHVal) && DHVal > 0.0;
+				if (Rec.bHasPlatedThroughHole)
+				{
+					if (bHasDrillW && bHasDrillH)
+					{
+						Rec.DrillHalfW = static_cast<float>(DWVal) * 0.5f;
+						Rec.DrillHalfH = static_cast<float>(DHVal) * 0.5f;
+					}
+					else
+					{
+						const float FallbackDrillR = FMath::Min(Rec.HalfW, Rec.HalfH) * 0.5f;
+						Rec.DrillHalfW = FallbackDrillR;
+						Rec.DrillHalfH = FallbackDrillR;
+					}
+				}
+				Rec.bIsVia = false;
+
 				if (Ref == TEXT("P1"))
 				{
 					const int32 PinNum = FCString::Atoi(*Rec.PinName.ToString());
@@ -1141,6 +1238,13 @@ void AMotherboardActor::RebuildBoardFromJson()
 		Comp->SetRelativeRotation(FRotator(0.0f, YawDeg, 0.0f));
 		Comp->SetCollisionProfileName(TEXT("BlockAll"));
 		UStaticMesh* MeshAsset = GetMeshForCategory(CatStr, Ref);
+		if (CatStr == TEXT("cap_ceramic") && CompPads.Num() >= 2 && MeshCeramicDiscP5)
+		{
+			if (FVector::Dist2D(CompPads[0].LocalPos, CompPads[1].LocalPos) > 0.45f)
+			{
+				MeshAsset = MeshCeramicDiscP5.Get();
+			}
+		}
 		Comp->SetStaticMesh(MeshAsset ? MeshAsset : FallbackCube.Get());
 		Comp->RegisterComponent();
 
@@ -1342,6 +1446,13 @@ void AMotherboardActor::RebuildBoardFromJson()
 				PCBTopZ);
 			double SizeVal = 0.0;
 			Rec.HalfW = Rec.HalfH = (VO->TryGetNumberField(TEXT("size"), SizeVal) && SizeVal > 0.0) ? static_cast<float>(SizeVal) * 0.5f : 0.05f;
+			double DrillVal = 0.0;
+			const float ViaDrillR = (VO->TryGetNumberField(TEXT("drill"), DrillVal) && DrillVal > 0.0) ? static_cast<float>(DrillVal) * 0.5f : Rec.HalfW * 0.5f;
+			Rec.DrillHalfW = ViaDrillR;
+			Rec.DrillHalfH = ViaDrillR;
+			Rec.bHasPlatedThroughHole = true;
+			Rec.bIsRectPad = false;
+			Rec.bIsVia = true;
 			FString NetStr;
 			VO->TryGetStringField(TEXT("net"), NetStr);
 			Rec.NetName = NetStr.IsEmpty() ? NAME_None : FName(*NetStr);
@@ -1402,6 +1513,7 @@ void AMotherboardActor::RebuildBoardFromJson()
 	}
 
 	InitializePadPhysicalProperties();
+	RebuildThroughHolePadVisuals();
 	if (bDesolderPoolsInitialized)
 	{
 		UpdateDesolderOverlays();
@@ -2385,6 +2497,7 @@ void AMotherboardActor::UpdateBoardVisualState()
 		StatusLEDLight->SetIntensity(bPowered ? 8.0f : 0.0f);
 		StatusLEDLight->SetLightColor(bHealthy ? FLinearColor(0.14f, 1.0f, 0.45f) : FLinearColor(1.0f, 0.08f, 0.05f));
 	}
+	SyncAllThroughHolePadVisuals(false);
 }
 
 void AMotherboardActor::AssignMatOrFallback(UStaticMeshComponent* Comp, int32 Slot, UMaterialInterface* Assigned, const FLinearColor& Color, float Roughness, float Metallic, const FLinearColor& Emissive)
@@ -2449,7 +2562,7 @@ void AMotherboardActor::InitializePadPhysicalProperties()
 		FPadSolderState& P = PadSolderStates[i];
 		P = FPadSolderState();
 		P.Oxidation = bIsASUS ? 0.10f : 0.14f;
-		P.bIsThroughHole = i >= ComponentPadCount || IsThroughHoleComponent(Pad.CompRef);
+		P.bIsThroughHole = Pad.bHasPlatedThroughHole;
 
 		const FString NetStr = Pad.NetName.ToString();
 		if (NetStr.Contains(TEXT("GND")))
@@ -2685,6 +2798,364 @@ bool AMotherboardActor::GetPadSolderState(int32 PadIndex, FPadSolderState& OutSt
 	return true;
 }
 
+bool AMotherboardActor::IsPadThroughHole(int32 PadIndex) const
+{
+	return AllPads.IsValidIndex(PadIndex) && AllPads[PadIndex].bHasPlatedThroughHole;
+}
+
+bool AMotherboardActor::IsPadLeadPresent(int32 PadIndex) const
+{
+	if (!AllPads.IsValidIndex(PadIndex))
+	{
+		return false;
+	}
+	const FNESPadRecord& Pad = AllPads[PadIndex];
+	if (Pad.bIsVia || !Pad.bHasPlatedThroughHole)
+	{
+		return false;
+	}
+	const FName CompRef = Pad.CompRef;
+	if (TweezerGrabState.Designator == CompRef && TweezerGrabState.Phase == ETweezerGrabPhase::Carrying)
+	{
+		return false;
+	}
+	if (PendingSolderComponents.Contains(CompRef))
+	{
+		return true;
+	}
+	if (RemovedComponents.ContainsByPredicate([CompRef](const FRemovedComponentRecord& R) { return R.Designator == CompRef; }))
+	{
+		return false;
+	}
+	if (CircuitGraph)
+	{
+		FBoardComponentSpec Spec;
+		if (CircuitGraph->FindComponentSpec(CompRef, Spec) && !Spec.bIsInstalled)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+float AMotherboardActor::GetPadDrillRadiusCm(int32 PadIndex) const
+{
+	if (!AllPads.IsValidIndex(PadIndex) || !AllPads[PadIndex].bHasPlatedThroughHole)
+	{
+		return 0.0f;
+	}
+	return FMath::Max(AllPads[PadIndex].DrillHalfW, AllPads[PadIndex].DrillHalfH);
+}
+
+bool AMotherboardActor::GetPadVisualMetrics(int32 PadIndex, float& OutSolderAmount, float& OutHasLead, bool& bOutHasLeadInstanceVisible) const
+{
+	OutSolderAmount = 0.0f;
+	OutHasLead = 0.0f;
+	bOutHasLeadInstanceVisible = false;
+	if (!AllPads.IsValidIndex(PadIndex) || !PadSolderStates.IsValidIndex(PadIndex) || !PadVisualBindings.IsValidIndex(PadIndex))
+	{
+		return false;
+	}
+	const FTHTPadVisualBinding& B = PadVisualBindings[PadIndex];
+	if (B.TopPadInstanceIdx == INDEX_NONE)
+	{
+		return false;
+	}
+	UInstancedStaticMeshComponent* TargetISM = B.bUsesRectPadISM ? THTPadRectISM.Get() : THTPadCircleISM.Get();
+	if (!TargetISM || TargetISM->NumCustomDataFloats < 2)
+	{
+		return false;
+	}
+	const int32 BaseIdx = B.TopPadInstanceIdx * TargetISM->NumCustomDataFloats;
+	if (!TargetISM->PerInstanceSMCustomData.IsValidIndex(BaseIdx + 1))
+	{
+		return false;
+	}
+	OutSolderAmount = TargetISM->PerInstanceSMCustomData[BaseIdx + 0];
+	OutHasLead = TargetISM->PerInstanceSMCustomData[BaseIdx + 1];
+	if (B.TopLeadInstanceIdx != INDEX_NONE && B.BottomLeadInstanceIdx != INDEX_NONE && THTComponentLeadISM)
+	{
+		FTransform TopLeadXf, BottomLeadXf;
+		if (THTComponentLeadISM->GetInstanceTransform(B.TopLeadInstanceIdx, TopLeadXf, false) &&
+			THTComponentLeadISM->GetInstanceTransform(B.BottomLeadInstanceIdx, BottomLeadXf, false))
+		{
+			bOutHasLeadInstanceVisible = (TopLeadXf.GetScale3D().Z > 0.001) && (BottomLeadXf.GetScale3D().Z > 0.001);
+		}
+	}
+	return true;
+}
+
+void AMotherboardActor::GetThroughHoleLeadDimensions(FName CompRef, const FNESPadRecord& Pad, float& OutRxCm, float& OutRyCm, float& OutTopHeightCm, float& OutBottomHeightCm) const
+{
+	const float OuterRx = FMath::Max(Pad.HalfW, Pad.DrillHalfW * 1.65f);
+	const float OuterRy = FMath::Max(Pad.HalfH, Pad.DrillHalfH * 1.65f);
+	const float RenderDrillRx = OuterRx * 0.50f;
+	const float RenderDrillRy = OuterRy * 0.50f;
+
+	if (Pad.DrillHalfH > Pad.DrillHalfW * 2.0f)
+	{
+		// Elongated mounting / ground tabs (e.g. P3.6 shield lugs)
+		OutRxCm = FMath::Clamp(Pad.DrillHalfW * 0.55f, 0.022f, FMath::Max(0.025f, RenderDrillRx * 0.72f));
+		OutRyCm = FMath::Clamp(Pad.DrillHalfH * 0.72f, 0.032f, FMath::Max(0.035f, FMath::Min(0.22f, RenderDrillRy * 0.76f)));
+	}
+	else
+	{
+		const float LeadR = FMath::Clamp(FMath::Min(Pad.DrillHalfW, Pad.DrillHalfH) * 0.56f, 0.018f, 0.042f);
+		const float MaxR = FMath::Max(0.018f, FMath::Min(RenderDrillRx, RenderDrillRy) * 0.72f);
+		OutRxCm = FMath::Min(LeadR, MaxR);
+		OutRyCm = OutRxCm;
+	}
+
+	const FString* CatPtr = ComponentCategories.Find(CompRef);
+	const FString Cat = CatPtr ? *CatPtr : FString();
+	if (Cat.StartsWith(TEXT("ic_dip")) || Cat == TEXT("resistor") || Cat == TEXT("inductor"))
+	{
+		OutTopHeightCm = 0.19f;
+	}
+	else if (Cat == TEXT("transistor"))
+	{
+		OutTopHeightCm = 0.24f;
+	}
+	else if (Cat == TEXT("resistor_array") || Cat == TEXT("diode_array"))
+	{
+		OutTopHeightCm = 0.16f;
+	}
+	else if (Cat == TEXT("diode"))
+	{
+		OutTopHeightCm = 0.13f;
+	}
+	else if (Cat == TEXT("cap_ceramic"))
+	{
+		OutTopHeightCm = 0.12f;
+	}
+	else if (Cat == TEXT("resonator"))
+	{
+		OutTopHeightCm = 0.10f;
+	}
+	else if (Cat == TEXT("cap_trimmer"))
+	{
+		OutTopHeightCm = 0.08f;
+	}
+	else if (Cat == TEXT("cap_electrolytic"))
+	{
+		OutTopHeightCm = 0.065f;
+	}
+	else
+	{
+		OutTopHeightCm = 0.045f;
+	}
+
+	if (CompRef == TEXT("P3") || CompRef == TEXT("P6") || CompRef == TEXT("J_ATX24") ||
+		CompRef == TEXT("J_EPS1") || CompRef == TEXT("PCIEX16_1"))
+	{
+		OutBottomHeightCm = 0.12f;
+	}
+	else
+	{
+		OutBottomHeightCm = 0.11f;
+	}
+}
+
+float AMotherboardActor::GetComponentLeadLiftCm(FName CompRef) const
+{
+	if (TweezerGrabState.Designator == CompRef && TweezerGrabState.Phase == ETweezerGrabPhase::Extracting)
+	{
+		return TweezerGrabState.CurrentLiftCm;
+	}
+	return 0.0f;
+}
+
+void AMotherboardActor::RebuildThroughHolePadVisuals()
+{
+	if (!THTPadCircleISM || !THTPadRectISM || !THTComponentLeadISM)
+	{
+		return;
+	}
+	EnsureThroughHoleAssetsLoaded();
+
+	UStaticMesh* CircleMesh = MeshTHTPadCircle ? MeshTHTPadCircle.Get() : FallbackCylinder.Get();
+	UStaticMesh* RectMesh = MeshTHTPadRect ? MeshTHTPadRect.Get() : FallbackCylinder.Get();
+	UStaticMesh* LeadMesh = MeshTHTLead ? MeshTHTLead.Get() : FallbackCylinder.Get();
+	UMaterialInterface* PadMat = ThroughHolePadMaterial ? ThroughHolePadMaterial.Get() : FallbackBaseMaterial.Get();
+	UMaterialInterface* LeadMat = THTLeadMaterial ? THTLeadMaterial.Get() : FallbackBaseMaterial.Get();
+
+	THTPadCircleISM->SetStaticMesh(CircleMesh);
+	THTPadRectISM->SetStaticMesh(RectMesh);
+	THTComponentLeadISM->SetStaticMesh(LeadMesh);
+	if (PadMat)
+	{
+		THTPadCircleISM->SetMaterial(0, PadMat);
+		THTPadRectISM->SetMaterial(0, PadMat);
+	}
+	if (LeadMat)
+	{
+		THTComponentLeadISM->SetMaterial(0, LeadMat);
+	}
+
+	THTPadCircleISM->ClearInstances();
+	THTPadRectISM->ClearInstances();
+	THTComponentLeadISM->ClearInstances();
+	THTPadCircleISM->NumCustomDataFloats = 10;
+	THTPadRectISM->NumCustomDataFloats = 10;
+
+	PadVisualBindings.SetNum(AllPads.Num());
+	for (int32 i = 0; i < AllPads.Num(); ++i)
+	{
+		FTHTPadVisualBinding& B = PadVisualBindings[i];
+		B = FTHTPadVisualBinding();
+
+		const FNESPadRecord& Pad = AllPads[i];
+		if (!Pad.bHasPlatedThroughHole)
+		{
+			continue;
+		}
+
+		const float OuterRx = FMath::Max(Pad.HalfW, Pad.DrillHalfW * 1.65f);
+		const float OuterRy = FMath::Max(Pad.HalfH, Pad.DrillHalfH * 1.65f);
+		const FVector PadScale(OuterRx, OuterRy, 1.0f);
+
+		UInstancedStaticMeshComponent* TargetISM = Pad.bIsRectPad ? THTPadRectISM.Get() : THTPadCircleISM.Get();
+		B.bUsesRectPadISM = Pad.bIsRectPad;
+
+		const FTransform TopXf(
+			FRotator(0.0f, Pad.PadYawDeg, 0.0f),
+			FVector(Pad.LocalPos.X, Pad.LocalPos.Y, PCBTopZ + 0.001f),
+			PadScale);
+		const FTransform BottomXf(
+			FRotator(0.0f, Pad.PadYawDeg, 180.0f),
+			FVector(Pad.LocalPos.X, Pad.LocalPos.Y, StandoffHeightZ - 0.001f),
+			PadScale);
+
+		B.TopPadInstanceIdx = TargetISM->AddInstance(TopXf, false);
+		B.BottomPadInstanceIdx = TargetISM->AddInstance(BottomXf, false);
+
+		if (!Pad.bIsVia)
+		{
+			GetThroughHoleLeadDimensions(Pad.CompRef, Pad, B.LeadRxCm, B.LeadRyCm, B.LeadTopHeightCm, B.LeadBottomHeightCm);
+			const FTransform TopLeadXf(
+				FRotator(0.0f, Pad.PadYawDeg, 0.0f),
+				FVector(Pad.LocalPos.X, Pad.LocalPos.Y, PCBTopZ + 0.002f),
+				FVector(B.LeadRxCm, B.LeadRyCm, B.LeadTopHeightCm));
+			const FTransform BottomLeadXf(
+				FRotator(0.0f, Pad.PadYawDeg, 180.0f),
+				FVector(Pad.LocalPos.X, Pad.LocalPos.Y, StandoffHeightZ - 0.002f),
+				FVector(B.LeadRxCm, B.LeadRyCm, B.LeadBottomHeightCm));
+			B.TopLeadInstanceIdx = THTComponentLeadISM->AddInstance(TopLeadXf, false);
+			B.BottomLeadInstanceIdx = THTComponentLeadISM->AddInstance(BottomLeadXf, false);
+		}
+	}
+
+	SyncAllThroughHolePadVisuals(true);
+}
+
+void AMotherboardActor::SyncAllThroughHolePadVisuals(bool bForce)
+{
+	if (!THTPadCircleISM || !THTPadRectISM || !THTComponentLeadISM)
+	{
+		return;
+	}
+	if (PadVisualBindings.Num() != AllPads.Num() || PadSolderStates.Num() != AllPads.Num())
+	{
+		return;
+	}
+
+	const float MetalStyle = (ActiveBoardProfile == EMotherboardProfile::ASUS_ROG_Z790) ? 1.0f : 0.0f;
+	bool bCircleDirty = false;
+	bool bRectDirty = false;
+	bool bLeadDirty = false;
+
+	for (int32 i = 0; i < AllPads.Num(); ++i)
+	{
+		FTHTPadVisualBinding& B = PadVisualBindings[i];
+		if (B.TopPadInstanceIdx == INDEX_NONE)
+		{
+			continue;
+		}
+		const FNESPadRecord& Pad = AllPads[i];
+		const FPadSolderState& P = PadSolderStates[i];
+		const bool bHasLead = IsPadLeadPresent(i);
+		const float LeadLift = bHasLead ? GetComponentLeadLiftCm(Pad.CompRef) : 0.0f;
+		const float EffOxidation = P.bColdJoint ? FMath::Max(0.85f, P.Oxidation) : P.Oxidation;
+
+		const bool bDirty = bForce || !B.bSyncedOnce
+			|| !FMath::IsNearlyEqual(B.LastSolderAmount, P.SolderAmount, 0.002f)
+			|| !FMath::IsNearlyEqual(B.LastMeltFraction, P.MeltFraction, 0.005f)
+			|| !FMath::IsNearlyEqual(B.LastOxidation, EffOxidation, 0.005f)
+			|| !FMath::IsNearlyEqual(B.LastLeadLiftCm, LeadLift, 0.002f)
+			|| B.bLastHasLead != bHasLead
+			|| B.bLastPadLifted != P.bPadLifted;
+
+		if (!bDirty)
+		{
+			continue;
+		}
+
+		B.LastSolderAmount = P.SolderAmount;
+		B.LastMeltFraction = P.MeltFraction;
+		B.LastOxidation = EffOxidation;
+		B.LastLeadLiftCm = LeadLift;
+		B.bLastHasLead = bHasLead;
+		B.bLastPadLifted = P.bPadLifted;
+		B.bSyncedOnce = true;
+
+		const float OuterRx = FMath::Max(Pad.HalfW, Pad.DrillHalfW * 1.65f);
+		const float OuterRy = FMath::Max(Pad.HalfH, Pad.DrillHalfH * 1.65f);
+		const float Data[10] = {
+			P.SolderAmount,
+			bHasLead ? 1.0f : 0.0f,
+			Pad.bIsVia ? 1.0f : 0.0f,
+			P.bPadLifted ? 1.0f : 0.0f,
+			OuterRx * 0.50f,
+			OuterRy * 0.50f,
+			PCBThicknessZ,
+			MetalStyle,
+			P.MeltFraction,
+			EffOxidation
+		};
+
+		UInstancedStaticMeshComponent* TargetISM = B.bUsesRectPadISM ? THTPadRectISM.Get() : THTPadCircleISM.Get();
+		TargetISM->SetCustomData(B.TopPadInstanceIdx, MakeArrayView(Data, 10), false);
+		TargetISM->SetCustomData(B.BottomPadInstanceIdx, MakeArrayView(Data, 10), false);
+		if (B.bUsesRectPadISM)
+		{
+			bRectDirty = true;
+		}
+		else
+		{
+			bCircleDirty = true;
+		}
+
+		if (B.TopLeadInstanceIdx != INDEX_NONE && B.BottomLeadInstanceIdx != INDEX_NONE)
+		{
+			if (!bHasLead)
+			{
+				const FTransform HiddenXf(FRotator::ZeroRotator, FVector(Pad.LocalPos.X, Pad.LocalPos.Y, PCBTopZ), FVector::ZeroVector);
+				THTComponentLeadISM->UpdateInstanceTransform(B.TopLeadInstanceIdx, HiddenXf, false, false, false);
+				THTComponentLeadISM->UpdateInstanceTransform(B.BottomLeadInstanceIdx, HiddenXf, false, false, false);
+			}
+			else
+			{
+				const FTransform TopLeadXf(
+					FRotator(0.0f, Pad.PadYawDeg, 0.0f),
+					FVector(Pad.LocalPos.X, Pad.LocalPos.Y, PCBTopZ + 0.002f + LeadLift),
+					FVector(B.LeadRxCm, B.LeadRyCm, B.LeadTopHeightCm));
+				const float RemBottom = FMath::Max(0.0f, B.LeadBottomHeightCm - LeadLift);
+				const FTransform BottomLeadXf(
+					FRotator(0.0f, Pad.PadYawDeg, 180.0f),
+					FVector(Pad.LocalPos.X, Pad.LocalPos.Y, StandoffHeightZ - 0.002f),
+					RemBottom > 0.005f ? FVector(B.LeadRxCm, B.LeadRyCm, RemBottom) : FVector::ZeroVector);
+				THTComponentLeadISM->UpdateInstanceTransform(B.TopLeadInstanceIdx, TopLeadXf, false, false, false);
+				THTComponentLeadISM->UpdateInstanceTransform(B.BottomLeadInstanceIdx, BottomLeadXf, false, false, false);
+			}
+			bLeadDirty = true;
+		}
+	}
+
+	if (bCircleDirty) THTPadCircleISM->MarkRenderStateDirty();
+	if (bRectDirty) THTPadRectISM->MarkRenderStateDirty();
+	if (bLeadDirty) THTComponentLeadISM->MarkRenderStateDirty();
+}
+
 FVector AMotherboardActor::GetPadSurfacePoint(int32 PadIndex) const
 {
 	FVector Local = AllPads[PadIndex].LocalPos;
@@ -2844,6 +3315,7 @@ bool AMotherboardActor::ApplySolderingIronHeatWithDroop(const FVector& WorldPos,
 		}
 	}
 
+	SyncAllThroughHolePadVisuals(false);
 	return true;
 }
 
@@ -2886,6 +3358,7 @@ bool AMotherboardActor::FeedSolderToHotPad(int32 PadIndex, float TipTempC, float
 		if (CircuitGraph) CircuitGraph->SetComponentInstalled(Ref, true);
 		UpdateBoardVisualState();
 	}
+	SyncAllThroughHolePadVisuals(false);
 	return true;
 }
 
@@ -2985,6 +3458,10 @@ int32 AMotherboardActor::ApplyHotAirHeat(const FVector& WorldPos, float AirTempC
 		}
 	}
 
+	if (HeatedPads.Num() > 0)
+	{
+		SyncAllThroughHolePadVisuals(false);
+	}
 	return HeatedPads.Num();
 }
 
@@ -3119,6 +3596,10 @@ bool AMotherboardActor::ApplyDesolderWickPhysics(const FVector& WorldPos, float 
 		}
 	}
 
+	if (bOutAbsorbingSolder)
+	{
+		SyncAllThroughHolePadVisuals(false);
+	}
 	return true;
 }
 
@@ -3455,6 +3936,7 @@ bool AMotherboardActor::UpdateTweezerGrab(const FVector& TweezerTipWorldPos, boo
 		Comp->SetRelativeRotation(BaseRot);
 
 		UpdateCapillaryBridges(Ref, TweezerGrabState.CurrentLiftCm);
+		SyncAllThroughHolePadVisuals(false);
 
 		if (TweezerGrabState.CurrentLiftCm >= TweezerGrabState.RequiredLiftCm)
 		{
@@ -3466,6 +3948,7 @@ bool AMotherboardActor::UpdateTweezerGrab(const FVector& TweezerTipWorldPos, boo
 			TweezerGrabState.CarryWorldRot = Comp->GetComponentRotation();
 			TweezerGrabState.CarryVelWorld = FVector::ZeroVector;
 			TweezerGrabState.Phase = ETweezerGrabPhase::Carrying;
+			SyncAllThroughHolePadVisuals(false);
 		}
 		return true;
 	}
@@ -3542,6 +4025,7 @@ bool AMotherboardActor::ReleaseTweezerGrab(const FVector& TweezerTipWorldPos, FS
 				Comp->SetRelativeLocationAndRotation(BaseLoc, BaseRot);
 			}
 			TweezerGrabState = FTweezerGrabState();
+			SyncAllThroughHolePadVisuals(false);
 			OutFeedback = FString::Printf(TEXT("Lowered %s back onto pads."), *Ref.ToString());
 			return false;
 		}
@@ -3569,16 +4053,18 @@ bool AMotherboardActor::ReleaseTweezerGrab(const FVector& TweezerTipWorldPos, FS
 				{
 					CircuitGraph->SetComponentInstalled(Ref, true);
 				}
+				TweezerGrabState = FTweezerGrabState();
 				UpdateBoardVisualState();
 				OutFeedback = FString::Printf(TEXT("Reflow-placed %s back onto pads!"), *Ref.ToString());
 			}
 			else
 			{
 				PendingSolderComponents.Add(Ref);
+				TweezerGrabState = FTweezerGrabState();
 				OutFeedback = FString::Printf(TEXT("Seated %s on dry pads — feed solder with [3] Iron + Shift+LMB!"), *Ref.ToString());
 			}
 			UpdateDesolderOverlays();
-			TweezerGrabState = FTweezerGrabState();
+			SyncAllThroughHolePadVisuals(false);
 			return true;
 		}
 
@@ -3758,6 +4244,7 @@ bool AMotherboardActor::ReinstallRemovedComponent(FName Designator)
 	{
 		UpdateDesolderOverlays();
 	}
+	SyncAllThroughHolePadVisuals(false);
 	return true;
 }
 
@@ -3818,6 +4305,7 @@ void AMotherboardActor::RestoreAllRemovedComponentsSilent()
 			CircuitGraph->SetComponentInstalled(Designator, true);
 		}
 	}
+	SyncAllThroughHolePadVisuals(false);
 }
 
 void AMotherboardActor::SetReworkOverlayTarget(FName CompRef, bool bShowOverlays, int32 FocusPadIndex)
@@ -3838,6 +4326,7 @@ void AMotherboardActor::SetReworkOverlayTarget(FName CompRef, bool bShowOverlays
 void AMotherboardActor::ResetAllDesolderStates()
 {
 	InitializePadPhysicalProperties();
+	SyncAllThroughHolePadVisuals(true);
 	if (bDesolderPoolsInitialized)
 	{
 		UpdateDesolderOverlays();
@@ -4241,12 +4730,17 @@ void AMotherboardActor::UpdateDesolderOverlays()
 			UStaticMeshComponent* Dome = PadOverlayMeshes[PadSlot];
 			UMaterialInstanceDynamic* MID = PadOverlayMIDs[PadSlot];
 			const bool bVia = i >= ComponentPadCount;
-			const float BaseDiamCm = bVia ? Pad.HalfW * 2.4f : FMath::Clamp(FMath::Max(Pad.HalfW, Pad.HalfH) * 2.45f, 0.20f, 0.48f);
+			const float BaseDiamCm = bVia ? Pad.HalfW * 2.4f
+				: (P.bIsThroughHole ? FMath::Clamp(FMath::Max(Pad.HalfW, Pad.HalfH) * 2.05f, 0.18f, 0.44f)
+					: FMath::Clamp(FMath::Max(Pad.HalfW, Pad.HalfH) * 2.45f, 0.20f, 0.48f));
 			// Molten solder balls plump cleanly above leads and shimmer/ripple with surface tension
 			const float MoltenPulse = 1.0f + 0.06f * FMath::Sin(DesolderElapsedTime * 11.0f + static_cast<float>(i) * 1.7f) * P.MeltFraction;
 			const float WidthMult = FMath::Lerp(1.0f, 1.18f, P.MeltFraction) * MoltenPulse;
 			const float HeightCm = P.bPadLifted ? 0.025f
-				: (P.IsCleared() ? 0.025f : FMath::Lerp(0.04f, bVia ? 0.085f : 0.20f, P.SolderAmount) * FMath::Lerp(0.88f, 1.35f, P.MeltFraction));
+				: (P.IsCleared() ? 0.025f
+					: (P.bIsThroughHole && !bVia
+						? FMath::Lerp(0.035f, 0.11f, FMath::Clamp(P.SolderAmount, 0.0f, 1.15f)) * FMath::Lerp(0.85f, 1.25f, P.MeltFraction)
+						: FMath::Lerp(0.04f, bVia ? 0.085f : 0.20f, P.SolderAmount) * FMath::Lerp(0.88f, 1.35f, P.MeltFraction)));
 			const float PadOverlayZ = bIsFlipped ? (StandoffHeightZ - HeightCm * 0.22f) : (PCBTopZ + HeightCm * 0.22f);
 
 			Dome->SetRelativeLocation(FVector(Pad.LocalPos.X, Pad.LocalPos.Y, PadOverlayZ));
@@ -4264,6 +4758,7 @@ void AMotherboardActor::UpdateDesolderOverlays()
 				MID->SetScalarParameterValue(TEXT("PadLifted"), P.bPadLifted ? 1.0f : 0.0f);
 				MID->SetScalarParameterValue(TEXT("IsLeadFree"), bIsASUS ? 1.0f : 0.0f);
 				MID->SetScalarParameterValue(TEXT("HighlightStrength"), bHighlighted ? 1.0f : 0.0f);
+				MID->SetScalarParameterValue(TEXT("IsThroughHole"), P.bIsThroughHole ? 1.0f : 0.0f);
 			}
 			++PadSlot;
 		}
@@ -4311,4 +4806,5 @@ void AMotherboardActor::UpdateDesolderOverlays()
 			FluxOverlayMeshes[i]->SetVisibility(false);
 		}
 	}
+	SyncAllThroughHolePadVisuals(false);
 }

@@ -269,16 +269,42 @@ def build_radial_cap(name: str, bulged: bool = False):
     finish_and_export(name, bm, [make_mat("CapSleeve"), make_mat("AluminumTop")])
 
 
+def add_segment_cylinder(bm, p0, p1, radius, segs=10, mat_idx=1):
+    v0 = Vector(p0)
+    v1 = Vector(p1)
+    delta = v1 - v0
+    length = delta.length
+    if length < 1e-6:
+        return
+    mid = (v0 + v1) * 0.5
+    rot = Vector((0.0, 0.0, 1.0)).rotation_difference(delta.normalized()).to_matrix().to_4x4()
+    add_cylinder(bm, mid, radius, length, segs=segs, mat_idx=mat_idx, rot_mat=rot)
+
+
 def build_ceramic_disc():
     bm = bmesh.new()
     rot_x90 = Matrix.Rotation(math.pi * 0.5, 4, 'X')
-    # Flat orange-tan coated ceramic disc standing on edge
+    # Flat orange-tan coated ceramic disc standing on edge (2.50mm pitch -> ±0.15625 cm)
     add_cylinder(bm, (0, 0, 0.44), 0.28, 0.16, segs=18, bevel_amt=0.04, mat_idx=0, rot_mat=rot_x90)
-    # Two vertical tinned wire leads
-    for sx in (-0.16, 0.16):
-        add_cylinder(bm, (sx, 0, 0.16), 0.028, 0.32, segs=8, mat_idx=1)
+    # Two vertical tinned wire leads landing dead-center in 2.50mm holes
+    for sx in (-0.15625, 0.15625):
+        add_cylinder(bm, (sx, 0, 0.16), 0.025, 0.32, segs=10, mat_idx=1)
     apply_box_uv(bm, 1.2)
     finish_and_export("SM_NES_CeramicDisc", bm, [make_mat("CeramicDisc"), make_mat("SilverMetal")])
+
+
+def build_ceramic_disc_p5():
+    bm = bmesh.new()
+    rot_x90 = Matrix.Rotation(math.pi * 0.5, 4, 'X')
+    # Flat orange-tan coated ceramic disc standing on edge (5.00mm pitch -> ±0.3125 cm)
+    add_cylinder(bm, (0, 0, 0.44), 0.28, 0.16, segs=18, bevel_amt=0.04, mat_idx=0, rot_mat=rot_x90)
+    # Continuous flared tinned wire legs landing dead-center inside 5.00mm holes
+    for sx in (-1.0, 1.0):
+        add_segment_cylinder(bm, (sx * 0.14, 0, 0.28), (sx * 0.14, 0, 0.22), 0.025, segs=10, mat_idx=1)
+        add_segment_cylinder(bm, (sx * 0.14, 0, 0.22), (sx * 0.3125, 0, 0.12), 0.025, segs=10, mat_idx=1)
+        add_segment_cylinder(bm, (sx * 0.3125, 0, 0.12), (sx * 0.3125, 0, 0.00), 0.025, segs=10, mat_idx=1)
+    apply_box_uv(bm, 1.2)
+    finish_and_export("SM_NES_CeramicDisc_P5", bm, [make_mat("CeramicDisc"), make_mat("SilverMetal")])
 
 
 def build_trimmer_cap():
@@ -332,10 +358,10 @@ def build_axial_inductor():
 
 def build_transistor():
     bm = bmesh.new()
-    # Upright TO-126 / TO-92 black transistor package with 3 silver pins
+    # Upright TO-126 / TO-92 black transistor package with 3 silver pins (2.54mm pitch -> ±0.3175 cm)
     add_box(bm, (0, 0, 0.58), (0.72, 0.30, 0.66), bevel_amt=0.05, bevel_segs=2, mat_idx=0)
-    for px in (-0.22, 0.0, 0.22):
-        add_box(bm, (px, 0, 0.14), (0.06, 0.06, 0.28), mat_idx=1)
+    for px in (-0.3175, 0.0, 0.3175):
+        add_box(bm, (px, 0, 0.14), (0.05, 0.05, 0.28), mat_idx=1)
     apply_box_uv(bm, 0.8)
     finish_and_export("SM_NES_TransistorTO92", bm, [make_mat("DIPBody"), make_mat("SilverMetal")])
 
@@ -441,6 +467,7 @@ def main():
     build_radial_cap("SM_NES_RadialCap", bulged=False)
     build_radial_cap("SM_NES_RadialCapBulged", bulged=True)
     build_ceramic_disc()
+    build_ceramic_disc_p5()
     build_trimmer_cap()
     build_axial_diode()
     build_sip_array("SM_NES_SIP5", 5)

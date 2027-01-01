@@ -1,5 +1,5 @@
 """
-Headless UE 5.9 asset and level builder for CircuitScraper (Black / Evangelion / Dark Tokyo Neon + Blender PBR).
+Headless UE 5.9 asset and level builder for CircuitScraper's Lviv and Tokyo workspaces.
 Imports Blender 5.3 FBX meshes (/Game/Meshes/) and 2048x2048 PBR textures (/Game/Textures/),
 builds textured & procedural PBR materials, and generates /Game/Maps/L_Workbench.
 """
@@ -17,6 +17,7 @@ TOOLS_TEXTURES_SRC_DIR = os.path.join(ASSETS_ROOT, "Textures", "Tools")
 TOOLS_MESHES_SRC_DIR = os.path.join(ASSETS_ROOT, "Meshes", "Tools")
 NES_MESHES_SRC_DIR = os.path.join(ASSETS_ROOT, "Meshes", "NES")
 ASUS_MESHES_SRC_DIR = os.path.join(ASSETS_ROOT, "Meshes", "ASUS")
+PADS_MESHES_SRC_DIR = os.path.join(ASSETS_ROOT, "Meshes", "Pads")
 
 TEXTURES_DIR = "/Game/Textures"
 TOOLS_TEXTURES_DIR = "/Game/Textures/Tools"
@@ -26,11 +27,15 @@ MESHES_DIR = "/Game/Meshes"
 TOOLS_MESHES_DIR = "/Game/Meshes/Tools"
 NES_MESHES_DIR = "/Game/Meshes/NES"
 ASUS_MESHES_DIR = "/Game/Meshes/ASUS"
+PADS_MESHES_DIR = "/Game/Meshes/Pads"
 MATERIALS_DIR = "/Game/Materials"
 MAPS_DIR = "/Game/Maps"
 LEVEL_PATH = f"{MAPS_DIR}/L_Workbench"
 
 TEXTURE_FILES = [
+    "T_TokyoNight",
+    "T_LvivWinter",
+    "T_LvivInterior",
     "T_PCB_BaseColor",
     "T_PCB_Roughness",
     "T_PCB_Metallic",
@@ -103,6 +108,7 @@ NES_MESH_FILES = [
     "SM_NES_RadialCap",
     "SM_NES_RadialCapBulged",
     "SM_NES_CeramicDisc",
+    "SM_NES_CeramicDisc_P5",
     "SM_NES_TrimmerCap",
     "SM_NES_AxialDiode",
     "SM_NES_SIP5",
@@ -158,6 +164,12 @@ ASUS_MESH_FILES = [
     "SM_ASUS_USB_Header",
     "SM_ASUS_Crystal_SMD",
     "SM_ASUS_TestPad",
+]
+
+PADS_MESH_FILES = [
+    "SM_THT_Pad_Circle",
+    "SM_THT_Pad_Rect",
+    "SM_THT_Lead",
 ]
 
 
@@ -559,6 +571,22 @@ def import_meshes() -> dict:
     # GenerateNESBlenderAssets.py / GenerateASUSBlenderAssets.py export Blender meters (FBX_SCALE_ALL), so 0.01 brings 1 unit back to 1 cm!
     imported.update(_import_mesh_batch(NES_MESHES_SRC_DIR, NES_MESHES_DIR, NES_MESH_FILES, 0.01))
     imported.update(_import_mesh_batch(ASUS_MESHES_SRC_DIR, ASUS_MESHES_DIR, ASUS_MESH_FILES, 0.01))
+    imported.update(_import_mesh_batch(PADS_MESHES_SRC_DIR, PADS_MESHES_DIR, PADS_MESH_FILES, 0.01))
+
+    pad_cir_b = imported["SM_THT_Pad_Circle"].get_bounds()
+    log(f"SM_THT_Pad_Circle extent: ({float(pad_cir_b.box_extent.x):.3f}, {float(pad_cir_b.box_extent.y):.3f}, {float(pad_cir_b.box_extent.z):.3f}) cm")
+    if abs(float(pad_cir_b.box_extent.x) - 1.0) > 0.08:
+        raise AssertionError(f"Unexpected SM_THT_Pad_Circle X extent ({float(pad_cir_b.box_extent.x):.3f} cm); expected ~1.0 cm!")
+
+    pad_rect_b = imported["SM_THT_Pad_Rect"].get_bounds()
+    log(f"SM_THT_Pad_Rect extent: ({float(pad_rect_b.box_extent.x):.3f}, {float(pad_rect_b.box_extent.y):.3f}, {float(pad_rect_b.box_extent.z):.3f}) cm")
+    if abs(float(pad_rect_b.box_extent.x) - 1.0) > 0.08:
+        raise AssertionError(f"Unexpected SM_THT_Pad_Rect X extent ({float(pad_rect_b.box_extent.x):.3f} cm); expected ~1.0 cm!")
+
+    lead_b = imported["SM_THT_Lead"].get_bounds()
+    log(f"SM_THT_Lead extent: ({float(lead_b.box_extent.x):.3f}, {float(lead_b.box_extent.y):.3f}, {float(lead_b.box_extent.z):.3f}) cm")
+    if abs(float(lead_b.box_extent.z) - 0.5) > 0.08:
+        raise AssertionError(f"Unexpected SM_THT_Lead Z extent ({float(lead_b.box_extent.z):.3f} cm); expected ~0.5 cm!")
 
     iron_b = imported["SM_Tool_Iron_Body"].get_bounds()
     log(f"SM_Tool_Iron_Body extent: ({float(iron_b.box_extent.x):.3f}, {float(iron_b.box_extent.y):.3f}, {float(iron_b.box_extent.z):.3f}) cm")
@@ -1008,6 +1036,8 @@ def create_charred_component_material() -> unreal.Material:
 def create_solder_joint_material() -> unreal.Material:
     full_path = f"{MATERIALS_DIR}/M_SolderJoint"
     mat = get_or_create_material("M_SolderJoint")
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+    mat.set_editor_property("opacity_mask_clip_value", 0.3333)
     mel = unreal.MaterialEditingLibrary
 
     vnorm_node = mel.create_material_expression(mat, unreal.MaterialExpressionVertexNormalWS, -1100, -260)
@@ -1022,6 +1052,7 @@ def create_solder_joint_material() -> unreal.Material:
     pad_lifted = create_scalar_param(mat, "PadLifted", 0.0, -1100, 700)
     is_lead_free = create_scalar_param(mat, "IsLeadFree", 0.0, -1100, 800)
     hl_strength = create_scalar_param(mat, "HighlightStrength", 0.0, -1100, 900)
+    is_tht = create_scalar_param(mat, "IsThroughHole", 0.0, -1100, 1000)
 
     albedo_node = make_custom_hlsl(
         mat,
@@ -1061,9 +1092,9 @@ def create_solder_joint_material() -> unreal.Material:
     rough_node = make_custom_hlsl(
         mat,
         "SolderMeniscusRoughness",
-        "float solidR = lerp(0.34 + Oxidation * 0.38, 0.44 + Oxidation * 0.32, saturate(IsLeadFree));\n"
-        "float alloyR = lerp(solidR, 0.015, saturate(MeltFraction));\n"
-        "float baseR = lerp(0.26, alloyR, smoothstep(0.12, 0.28, SolderAmount));\n"
+        "float solidR = lerp(0.32 + Oxidation * 0.32, 0.40 + Oxidation * 0.28, saturate(IsLeadFree));\n"
+        "float alloyR = lerp(solidR, 0.10, saturate(MeltFraction));\n"
+        "float baseR = lerp(0.28, alloyR, smoothstep(0.12, 0.28, SolderAmount));\n"
         "return saturate(lerp(baseR, 0.88, saturate(PadLifted)));",
         ["MeltFraction", "SolderAmount", "Oxidation", "PadLifted", "IsLeadFree"],
         unreal.CustomMaterialOutputType.CMOT_FLOAT1,
@@ -1155,6 +1186,21 @@ def create_solder_joint_material() -> unreal.Material:
     mel.connect_material_expressions(pad_lifted, "", em_node, "PadLifted")
     mel.connect_material_expressions(hl_strength, "", em_node, "HighlightStrength")
 
+    mask_node = make_custom_hlsl(
+        mat,
+        "SolderMaskThroughHole",
+        "if (IsThroughHole > 0.5 && (SolderAmount <= 0.125 || PadLifted > 0.5 || MeltFraction < 0.05)) return 0.0;\n"
+        "return 1.0;",
+        ["IsThroughHole", "SolderAmount", "PadLifted", "MeltFraction"],
+        unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+        -520,
+        960,
+    )
+    mel.connect_material_expressions(is_tht, "", mask_node, "IsThroughHole")
+    mel.connect_material_expressions(solder_amt, "", mask_node, "SolderAmount")
+    mel.connect_material_expressions(pad_lifted, "", mask_node, "PadLifted")
+    mel.connect_material_expressions(melt_frac, "", mask_node, "MeltFraction")
+
     specular = create_scalar_param(mat, "Specular", 0.85, -520, 860)
 
     mel.connect_material_property(albedo_node, "", unreal.MaterialProperty.MP_BASE_COLOR)
@@ -1163,6 +1209,288 @@ def create_solder_joint_material() -> unreal.Material:
     mel.connect_material_property(specular, "", unreal.MaterialProperty.MP_SPECULAR)
     mel.connect_material_property(norm_node, "", unreal.MaterialProperty.MP_NORMAL)
     mel.connect_material_property(em_node, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mel.connect_material_property(mask_node, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+
+    mel.layout_material_expressions(mat)
+    mel.recompile_material(mat)
+    unreal.EditorAssetLibrary.save_loaded_asset(mat, only_if_is_dirty=False)
+    log(f"Created master material: {full_path}")
+    return mat
+
+
+def create_through_hole_pad_material() -> unreal.Material:
+    full_path = f"{MATERIALS_DIR}/M_ThroughHolePad"
+    mat = get_or_create_material("M_ThroughHolePad")
+    set_if_has_prop(mat, "used_with_instanced_static_meshes", True)
+    mel = unreal.MaterialEditingLibrary
+
+    uv_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -1380, -340)
+    cam_vec_ws = mel.create_material_expression(mat, unreal.MaterialExpressionCameraVectorWS, -1380, -200)
+    vts_node = mel.create_material_expression(mat, unreal.MaterialExpressionTransform, -1160, -200)
+    set_if_has_prop(vts_node, "transform_source_type", unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_WORLD)
+    set_if_has_prop(vts_node, "transform_type", unreal.MaterialVectorCoordTransform.TRANSFORM_TANGENT)
+    mel.connect_material_expressions(cam_vec_ws, "", vts_node, "")
+
+    world_pos = mel.create_material_expression(mat, unreal.MaterialExpressionWorldPosition, -1380, -60)
+    time_node = mel.create_material_expression(mat, unreal.MaterialExpressionTime, -1380, 60)
+
+    def make_custom_data(idx: int, default_val: float, y: int):
+        node = mel.create_material_expression(mat, unreal.MaterialExpressionPerInstanceCustomData, -1380, y)
+        set_if_has_prop(node, "data_index", idx)
+        set_if_has_prop(node, "const_default_value", float(default_val))
+        return node
+
+    cd_solder = make_custom_data(0, 1.0, 180)
+    cd_has_lead = make_custom_data(1, 1.0, 260)
+    cd_is_via = make_custom_data(2, 0.0, 340)
+    cd_lifted = make_custom_data(3, 0.0, 420)
+    cd_rx = make_custom_data(4, 0.05, 500)
+    cd_ry = make_custom_data(5, 0.05, 580)
+    cd_thick = make_custom_data(6, 0.20, 660)
+    cd_style = make_custom_data(7, 0.0, 740)
+    cd_melt = make_custom_data(8, 0.0, 820)
+    cd_ox = make_custom_data(9, 0.14, 900)
+
+    # Analytical ray-cylinder intersection inside the flat drill opening (r <= 0.50 in pad UV).
+    # Shared preamble keeps BaseColor, Normal, Roughness, Metallic, and Specular 100% consistent.
+    preamble = (
+        "const float DrillRatio = 0.50;\n"
+        "const float LeadFrac = 0.50;\n"
+        "float2 pPad = (UV - float2(0.5, 0.5)) * 2.0;\n"
+        "float rPad = length(pPad);\n"
+        "float2 p = pPad / DrillRatio;\n"
+        "float rDrill = length(p);\n"
+        "float aa = max(fwidth(rDrill), 0.015);\n"
+        "float inHole = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, rDrill);\n"
+        "float solderCov = smoothstep(0.12, 0.28, SolderAmount);\n"
+        "float m = saturate(MeltFraction);\n"
+        "float rx = max(DrillRxCm, 0.005);\n"
+        "float ry = max(DrillRyCm, 0.005);\n"
+        "float thick = max(BoardThickCm, 0.05);\n"
+        "float3 D = normalize(-Vts);\n"
+        "float Dz = min(D.z, -0.001);\n"
+        "float2 q = float2(D.x / rx, D.y / ry);\n"
+        "float aB = dot(q, q);\n"
+        "float bB = dot(p, q);\n"
+        "float cB = dot(p, p) - 1.0;\n"
+        "float discB = max(0.0, bB * bB - aB * cB);\n"
+        "float sBarrel = (aB > 1e-6) ? ((-bB + sqrt(discB)) / aB) : 1e5;\n"
+        "float depthBarrel = sBarrel * (-Dz);\n"
+        "float2 hitB = p + sBarrel * q;\n"
+        "bool bHitLead = false;\n"
+        "float sLead = 1e5;\n"
+        "float depthLead = 0.0;\n"
+        "bool bLeadCap = false;\n"
+        "if (HasLead > 0.5 && PadLifted < 0.5) {\n"
+        "  float cL = dot(p, p) - LeadFrac * LeadFrac;\n"
+        "  if (cL <= 0.0) {\n"
+        "    bHitLead = true; bLeadCap = true; sLead = 0.0; depthLead = 0.0;\n"
+        "  } else if (aB > 1e-6 && bB < 0.0) {\n"
+        "    float discL = bB * bB - aB * cL;\n"
+        "    if (discL >= 0.0) {\n"
+        "      float sCand = (-bB - sqrt(discL)) / aB;\n"
+        "      float dCand = sCand * (-Dz);\n"
+        "      if (sCand >= 0.0 && dCand <= thick && sCand < sBarrel) {\n"
+        "        bHitLead = true; sLead = sCand; depthLead = dCand;\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+        "float2 hitL = p + sLead * q;\n"
+    )
+
+    all_inputs = [
+        "UV", "Vts", "WorldPos", "T",
+        "SolderAmount", "HasLead", "IsVia", "PadLifted",
+        "DrillRxCm", "DrillRyCm", "BoardThickCm", "MetalStyle",
+        "MeltFraction", "Oxidation",
+    ]
+
+    def wire_all(expr):
+        mel.connect_material_expressions(uv_node, "", expr, "UV")
+        mel.connect_material_expressions(vts_node, "", expr, "Vts")
+        mel.connect_material_expressions(world_pos, "", expr, "WorldPos")
+        mel.connect_material_expressions(time_node, "", expr, "T")
+        mel.connect_material_expressions(cd_solder, "", expr, "SolderAmount")
+        mel.connect_material_expressions(cd_has_lead, "", expr, "HasLead")
+        mel.connect_material_expressions(cd_is_via, "", expr, "IsVia")
+        mel.connect_material_expressions(cd_lifted, "", expr, "PadLifted")
+        mel.connect_material_expressions(cd_rx, "", expr, "DrillRxCm")
+        mel.connect_material_expressions(cd_ry, "", expr, "DrillRyCm")
+        mel.connect_material_expressions(cd_thick, "", expr, "BoardThickCm")
+        mel.connect_material_expressions(cd_style, "", expr, "MetalStyle")
+        mel.connect_material_expressions(cd_melt, "", expr, "MeltFraction")
+        mel.connect_material_expressions(cd_ox, "", expr, "Oxidation")
+
+    base_color_code = (
+        preamble
+        + "float3 copper = float3(0.62, 0.30, 0.12);\n"
+        "float3 enigGold = float3(0.68, 0.48, 0.14);\n"
+        "float3 ringMetal = lerp(copper, enigGold, saturate(MetalStyle));\n"
+        "float3 hasl = float3(0.62, 0.65, 0.66);\n"
+        "float3 viaTop = lerp(hasl, float3(0.72, 0.56, 0.22), saturate(MetalStyle));\n"
+        "float3 solidSolder = lerp(float3(0.58, 0.60, 0.64), float3(0.46, 0.48, 0.52), saturate(Oxidation * 0.65 + MetalStyle * 0.20));\n"
+        "float shimmer = 0.03 * sin(WorldPos.x * 48.0 + T * 10.5) * cos(WorldPos.y * 48.0 - T * 9.0) * m;\n"
+        "float3 liquidSolder = float3(0.84, 0.87, 0.92) + float3(shimmer, shimmer, shimmer);\n"
+        "float3 alloyCol = lerp(solidSolder, liquidSolder, m);\n"
+        "float3 liftedFR4 = float3(0.14, 0.10, 0.055);\n"
+        "float3 outerCol;\n"
+        "if (PadLifted > 0.5) {\n"
+        "  outerCol = lerp(liftedFR4, float3(0.26, 0.12, 0.05), smoothstep(0.62, 0.95, rPad));\n"
+        "} else if (solderCov < 0.02) {\n"
+        "  float rimGlint = 1.0 + 0.12 * (1.0 - smoothstep(1.0, 1.18, rDrill));\n"
+        "  outerCol = ringMetal * rimGlint;\n"
+        "} else if (IsVia > 0.5) {\n"
+        "  outerCol = lerp(ringMetal, lerp(viaTop, liquidSolder, m), solderCov);\n"
+        "} else {\n"
+        "  float edgeCopper = smoothstep(0.90, 0.98, rPad);\n"
+        "  outerCol = lerp(ringMetal, lerp(alloyCol, ringMetal, edgeCopper * 0.72), solderCov);\n"
+        "}\n"
+        "float3 holeCol = float3(0.005, 0.006, 0.008);\n"
+        "if (solderCov > 0.05 && PadLifted < 0.5) {\n"
+        "  if (IsVia < 0.5) {\n"
+        "    float meniscusShade = lerp(0.86, 1.05, saturate(rDrill));\n"
+        "    holeCol = alloyCol * meniscusShade;\n"
+        "  } else {\n"
+        "    float dimpleShade = lerp(0.48, 0.96, saturate(rDrill * 1.10));\n"
+        "    holeCol = lerp(viaTop, alloyCol, m) * dimpleShade;\n"
+        "  }\n"
+        "} else {\n"
+        "  if (bHitLead) {\n"
+        "    float leadAO = bLeadCap ? 1.0 : lerp(1.0, 0.42, saturate(depthLead / thick));\n"
+        "    holeCol = float3(0.72, 0.76, 0.82) * leadAO;\n"
+        "  } else if (depthBarrel < thick) {\n"
+        "    float zF = saturate(depthBarrel / thick);\n"
+        "    float microRing = 1.0 + 0.07 * sin(depthBarrel * 280.0);\n"
+        "    float ao = lerp(1.0, 0.40, pow(zF, 0.60)) * (HasLead > 0.5 ? 0.86 : 1.0);\n"
+        "    float3 wallBase = (PadLifted > 0.5) ? float3(0.08, 0.06, 0.035) : float3(0.92, 0.44, 0.14);\n"
+        "    holeCol = wallBase * microRing * ao;\n"
+        "  } else {\n"
+        "    holeCol = float3(0.005, 0.006, 0.008);\n"
+        "  }\n"
+        "}\n"
+        "return lerp(outerCol, holeCol, inHole);"
+    )
+    bc_expr = make_custom_hlsl(mat, "THTPadBaseColor", base_color_code, all_inputs, unreal.CustomMaterialOutputType.CMOT_FLOAT3, -460, -280)
+    wire_all(bc_expr)
+
+    normal_code = (
+        preamble
+        + "float3 nOut = float3(0.0, 0.0, 1.0);\n"
+        "if (inHole > 0.05) {\n"
+        "  float3 nHole = float3(0.0, 0.0, 1.0);\n"
+        "  if (solderCov > 0.05 && PadLifted < 0.5) {\n"
+        "    nHole = normalize(float3(p.x * 0.35, p.y * 0.35, 1.0));\n"
+        "  } else if (bHitLead) {\n"
+        "    if (!bLeadCap) {\n"
+        "      nHole = normalize(float3(hitL.x / rx, hitL.y / ry, 0.38 / max(rx, ry)));\n"
+        "    }\n"
+        "  } else if (depthBarrel < thick) {\n"
+        "    nHole = normalize(float3(-hitB.x / rx, -hitB.y / ry, 0.55 / max(rx, ry)));\n"
+        "  }\n"
+        "  nOut = normalize(lerp(nOut, nHole, inHole));\n"
+        "}\n"
+        "return nOut;"
+    )
+    n_expr = make_custom_hlsl(mat, "THTPadNormal", normal_code, all_inputs, unreal.CustomMaterialOutputType.CMOT_FLOAT3, -460, 20)
+    wire_all(n_expr)
+
+    rough_code = (
+        preamble
+        + "float outerR = (PadLifted > 0.5) ? 0.88 : ((solderCov < 0.02) ? 0.30 : ((IsVia > 0.5) ? lerp(0.28, 0.10, m) : lerp(0.24 + Oxidation * 0.22, 0.10, m)));\n"
+        "float holeR = 0.96;\n"
+        "if (solderCov > 0.05 && PadLifted < 0.5) {\n"
+        "  holeR = (IsVia < 0.5) ? lerp(0.22 + Oxidation * 0.20, 0.10, m) : lerp(0.28, 0.10, m);\n"
+        "} else if (bHitLead) {\n"
+        "  holeR = 0.26;\n"
+        "} else if (depthBarrel < thick) {\n"
+        "  holeR = (PadLifted > 0.5) ? 0.90 : 0.30;\n"
+        "}\n"
+        "return saturate(lerp(outerR, holeR, inHole));"
+    )
+    r_expr = make_custom_hlsl(mat, "THTPadRoughness", rough_code, all_inputs, unreal.CustomMaterialOutputType.CMOT_FLOAT1, -460, 280)
+    wire_all(r_expr)
+
+    metal_code = (
+        preamble
+        + "float outerM = (PadLifted > 0.5) ? 0.05 : ((solderCov < 0.02) ? 0.92 : ((IsVia > 0.5) ? 0.92 : 0.94));\n"
+        "float holeM = 0.0;\n"
+        "if (solderCov > 0.05 && PadLifted < 0.5) {\n"
+        "  holeM = 0.94;\n"
+        "} else if (bHitLead) {\n"
+        "  holeM = 0.92;\n"
+        "} else if (depthBarrel < thick) {\n"
+        "  holeM = (PadLifted > 0.5) ? 0.06 : 0.88;\n"
+        "}\n"
+        "return saturate(lerp(outerM, holeM, inHole));"
+    )
+    m_expr = make_custom_hlsl(mat, "THTPadMetallic", metal_code, all_inputs, unreal.CustomMaterialOutputType.CMOT_FLOAT1, -460, 480)
+    wire_all(m_expr)
+
+    spec_code = (
+        preamble
+        + "float outerS = (PadLifted > 0.5) ? 0.25 : ((solderCov < 0.02) ? 0.60 : ((IsVia > 0.5) ? 0.62 : 0.66));\n"
+        "float holeS = 0.04;\n"
+        "if (solderCov > 0.05 && PadLifted < 0.5) {\n"
+        "  holeS = 0.66;\n"
+        "} else if (bHitLead) {\n"
+        "  holeS = 0.66;\n"
+        "} else if (depthBarrel < thick) {\n"
+        "  holeS = (PadLifted > 0.5) ? 0.16 : 0.62;\n"
+        "}\n"
+        "return saturate(lerp(outerS, holeS, inHole));"
+    )
+    s_expr = make_custom_hlsl(mat, "THTPadSpecular", spec_code, all_inputs, unreal.CustomMaterialOutputType.CMOT_FLOAT1, -460, 680)
+    wire_all(s_expr)
+
+    em_code = (
+        preamble
+        + "float3 em = float3(0.0, 0.0, 0.0);\n"
+        "if (inHole > 0.05 && (solderCov <= 0.05 || PadLifted > 0.5)) {\n"
+        "  if (bHitLead && PadLifted < 0.5) {\n"
+        "    float leadAO = bLeadCap ? 1.0 : lerp(1.0, 0.42, saturate(depthLead / thick));\n"
+        "    em = float3(0.62, 0.66, 0.72) * leadAO * 0.14;\n"
+        "  } else if (depthBarrel < thick && PadLifted < 0.5) {\n"
+        "    float zF = saturate(depthBarrel / thick);\n"
+        "    float microRing = 1.0 + 0.07 * sin(depthBarrel * 280.0);\n"
+        "    float ao = lerp(1.0, 0.40, pow(zF, 0.60)) * (HasLead > 0.5 ? 0.86 : 1.0);\n"
+        "    em = float3(0.92, 0.44, 0.14) * microRing * ao * 0.24;\n"
+        "  }\n"
+        "}\n"
+        "return em * inHole;"
+    )
+    em_expr = make_custom_hlsl(mat, "THTPadBarrelBounce", em_code, all_inputs, unreal.CustomMaterialOutputType.CMOT_FLOAT3, -460, 880)
+    wire_all(em_expr)
+
+    mel.connect_material_property(bc_expr, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(n_expr, "", unreal.MaterialProperty.MP_NORMAL)
+    mel.connect_material_property(r_expr, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.connect_material_property(m_expr, "", unreal.MaterialProperty.MP_METALLIC)
+    mel.connect_material_property(s_expr, "", unreal.MaterialProperty.MP_SPECULAR)
+    mel.connect_material_property(em_expr, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+
+    mel.layout_material_expressions(mat)
+    mel.recompile_material(mat)
+    unreal.EditorAssetLibrary.save_loaded_asset(mat, only_if_is_dirty=False)
+    log(f"Created master material: {full_path}")
+    return mat
+
+
+def create_tht_lead_material() -> unreal.Material:
+    full_path = f"{MATERIALS_DIR}/M_THTLead"
+    mat = get_or_create_material("M_THTLead")
+    set_if_has_prop(mat, "used_with_instanced_static_meshes", True)
+    mel = unreal.MaterialEditingLibrary
+
+    base_color = create_vector_param(mat, "BaseColor", (0.76, 0.79, 0.84, 1.0), -420, -200)
+    metallic = create_scalar_param(mat, "Metallic", 0.92, -420, -20)
+    roughness = create_scalar_param(mat, "Roughness", 0.28, -420, 80)
+    specular = create_scalar_param(mat, "Specular", 0.68, -420, 180)
+
+    mel.connect_material_property(base_color, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(metallic, "", unreal.MaterialProperty.MP_METALLIC)
+    mel.connect_material_property(roughness, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.connect_material_property(specular, "", unreal.MaterialProperty.MP_SPECULAR)
 
     mel.layout_material_expressions(mat)
     mel.recompile_material(mat)
@@ -1336,8 +1664,200 @@ def create_tool_reticle_ring_material() -> unreal.Material:
     return mat
 
 
+# These materials are loaded by native constructor references at editor startup.
+# Deleting rooted expressions in a commandlet asserts in UE 5.9. Reuse each node
+# by class and parameter name or shader description on later builds.
+def room_material(name):
+    path = f"{MATERIALS_DIR}/{name}"
+    if unreal.EditorAssetLibrary.does_asset_exist(path):
+        return unreal.EditorAssetLibrary.load_asset(path)
+    return get_or_create_material(name)
+
+
+def room_node(mat, cls, x, y, parameter=None):
+    for node in unreal.ObjectIterator(cls):
+        if node.get_outer() == mat and (not parameter or str(node.get_editor_property("parameter_name")) == parameter):
+            return node
+    node = unreal.MaterialEditingLibrary.create_material_expression(mat, cls, x, y)
+    if parameter:
+        node.set_editor_property("parameter_name", parameter)
+    return node
+
+
+def room_shader(mat, desc, code, inputs, output_type, x, y):
+    for node in unreal.ObjectIterator(unreal.MaterialExpressionCustom):
+        if node.get_outer() == mat and node.get_editor_property("description") == desc:
+            node.set_editor_property("code", code)
+            return node
+    return make_custom_hlsl(mat, desc, code, inputs, output_type, x, y)
+
+
+def create_tokyo_night_material(texture):
+    """Project the panorama by viewing direction so it stays distant as the player walks."""
+    mat = room_material("M_TokyoNight")
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    mel = unreal.MaterialEditingLibrary
+    eye = room_node(mat, unreal.MaterialExpressionCameraVectorWS, -900, 0)
+    uv = room_shader(mat, "Tokyo panorama", """
+        float azimuth = atan2(-EyeDir.x, max(EyeDir.y, 0.0001));
+        float elevation = asin(clamp(-EyeDir.z, -1.0, 1.0));
+        // Keep buildings straight near the horizon. Ease into the edges at steep angles.
+        float u = 0.54 + 0.38 * azimuth;
+        float v = 0.40 - 0.95 * elevation;
+        float2 p = float2(u,v) - 0.5;
+        float2 edge = max(abs(p) - 0.33, 0.0);
+        return 0.5 + sign(p) * (min(abs(p), 0.33) + 0.169 * (1.0 - exp(-edge / 0.169)));
+    """, ["EyeDir"], unreal.CustomMaterialOutputType.CMOT_FLOAT2, -700, 0)
+    sample = room_node(mat, unreal.MaterialExpressionTextureSample, -450, 0)
+    sample.set_editor_property("texture", texture)
+    lights = room_shader(mat, "City lights", "return City * (1.7 + 3.0 * City);",
+                              ["City"], unreal.CustomMaterialOutputType.CMOT_FLOAT3, -200, 0)
+    mel.connect_material_expressions(eye, "", uv, "EyeDir")
+    mel.connect_material_expressions(uv, "", sample, "UVs")
+    mel.connect_material_expressions(sample, "RGB", lights, "City")
+    mel.connect_material_property(lights, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mel.recompile_material(mat)
+    unreal.EditorAssetLibrary.save_loaded_asset(mat, only_if_is_dirty=False)
+
+
+def create_pc_display():
+    """Two traces, a spectrum and a bank of logic channels on the PC monitor."""
+    mat = room_material("M_PCDisplay")
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    mel = unreal.MaterialEditingLibrary
+    uv = room_node(mat, unreal.MaterialExpressionTextureCoordinate, -680, 0)
+    time = room_node(mat, unreal.MaterialExpressionTime, -680, 160)
+    display = room_shader(mat, "Signal analyser", """
+        float2 p = UV;
+        float3 cyan = float3(0.12,1.3,1.65);
+        float3 gold = float3(1.65,0.77,0.16);
+        float3 navy = float3(0.016,0.038,0.072);
+        if (p.y < 0.065) {
+            if (p.x < 0.14) return cyan * 0.55;
+            if (p.x > 0.92 && frac(p.x * 42) < 0.48) return gold;
+            return navy * 3;
+        }
+        if (p.x < 0.02 || p.x > 0.98 || p.y < 0.09 || p.y > 0.97) return navy;
+        float2 grid = abs(frac(p * float2(32,18)) - 0.5);
+        float3 col = navy * (1.55 + step(0.46, max(grid.x, grid.y)));
+        if (p.y < 0.65 && p.x < 0.72) {
+            float phase = p.x * 31 - T * 2;
+            float y = 0.28 + 0.093 * sin(phase) + 0.018 * sin(5 * phase);
+            float v = 0.51 + 0.062 * tanh(8 * sin(phase + 1));
+            col += cyan * (1 - smoothstep(0.002,0.009,abs(p.y-y)));
+            col += gold * (1 - smoothstep(0.002,0.009,abs(p.y-v)));
+        } else if (p.y < 0.65) {
+            float x = (p.x - 0.74) * 84;
+            float amp = 0.12 + 0.31 * exp(-0.21 * abs(floor(x)-6)) + 0.05 * sin(2*T+floor(x)*3);
+            if (x > 0 && frac(x) < 0.72 && abs(p.y - 0.62 + amp/2) < amp/2)
+                col += lerp(cyan,gold,1-p.y) * 0.65;
+        } else {
+            float row = (p.y - 0.67) * 14;
+            if (row < 0 || row > 4) return navy;
+            float bit = step(0.5,frac((p.x-T*0.035)*(4+floor(row)*3)));
+            float3 ink = frac(floor(row)*0.5) > 0 ? gold : cyan;
+            if (p.x < 0.085) return ink * 0.42;
+            col += ink * (1-smoothstep(0.03,0.115,abs(frac(row)-0.25-0.5*bit))) * 0.68;
+        }
+        return col;
+    """, ["UV", "T"], unreal.CustomMaterialOutputType.CMOT_FLOAT3, -300, 0)
+    mel.connect_material_expressions(uv, "", display, "UV")
+    mel.connect_material_expressions(time, "", display, "T")
+    mel.connect_material_property(display, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mel.recompile_material(mat)
+    unreal.EditorAssetLibrary.save_loaded_asset(mat, only_if_is_dirty=False)
+
+
+def create_lviv_materials(textures):
+    create_pc_display()
+    mel = unreal.MaterialEditingLibrary
+    mat = room_material("M_LvivWinter")
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    eye = room_node(mat, unreal.MaterialExpressionCameraVectorWS, -980, -100)
+    direction = room_shader(mat, "Winter skyline", """
+        float2 angle = float2(atan2(-Eye.x, max(Eye.y, 0.0001)), asin(clamp(Eye.z, -1.0, 1.0)));
+        float2 p = angle * float2(0.46, 1.15) + float2(0.018, -0.055);
+        float2 edge = max(abs(p) - 0.32, 0.0);
+        return 0.5 + sign(p) * (min(abs(p), 0.32) + 0.179 * (1.0 - exp(-edge / 0.179)));
+    """, ["Eye"], unreal.CustomMaterialOutputType.CMOT_FLOAT2, -770, -100)
+    city = room_node(mat, unreal.MaterialExpressionTextureSample, -540, -100)
+    city.set_editor_property("texture", textures["T_LvivWinter"])
+    # Use the actual pane dimensions so the direction of travel is independent
+    # of the cube face's UV orientation. Positive vertical coordinates point down.
+    pos = room_node(mat, unreal.MaterialExpressionWorldPosition, -980, 160)
+    centre = room_node(mat, unreal.MaterialExpressionObjectPositionWS, -980, 300)
+    glass = room_shader(mat, "Pane coordinates", """
+        return (PointWS.xz - CentreWS.xz) / float2(246,-160) + 0.5;
+    """, ["PointWS", "CentreWS"], unreal.CustomMaterialOutputType.CMOT_FLOAT2, -540, 150)
+    mel.connect_material_expressions(pos, "", glass, "PointWS")
+    mel.connect_material_expressions(centre, "", glass, "CentreWS")
+    time = room_node(mat, unreal.MaterialExpressionTime, -540, 320)
+    winter = room_shader(mat, "Drifting snow and rim ice", """
+        float3 result = City * (2.2 + 1.4 * City);
+        // Three distances outside the pane. Flakes fall in world space as the eye moves.
+        float snow = 0;
+        [unroll] for (int i = 0; i < 3; ++i) {
+            float2 q = (UV * float2(246,160)
+                        + float2(-Eye.x, Eye.z) * (75 + 120*i) / max(0.25, Eye.y)) / (9 + 3*i);
+            q += float2(0.48*T + 0.4*sin(T*0.9+i), -T*(1.48-0.20*i));
+            float2 id = floor(q);
+            float2 rand2 = frac(sin(float2(dot(id,float2(13.7,91.3)),dot(id,float2(73.2,23.9))))*4375.38);
+            float2 d = frac(q) - 0.16 - 0.68*rand2;
+            d.x += 0.07*sin(2*T + 15*rand2.y);
+            float r = length(d*float2(1.0, 1.1));
+            snow += (1-smoothstep(0.018,0.082,r)) * (0.15 + rand2.x*0.85);
+        }
+        float2 border = min(UV, 1-UV) * float2(1.54,1);
+        float noise = frac(sin(dot(floor(UV*float2(940,600)),float2(17.4, 73.1)))*183.1);
+        float rim = min(border.x,border.y) + 0.009*sin(UV.x*73+UV.y*58) + noise*0.024;
+        float frost = (1-smoothstep(0.018,0.112,rim)) * (0.42+0.35*noise);
+        return lerp(result + snow * float3(1.3,1.6,1.9), float3(0.7,1,1.32), frost);
+    """, ["City", "UV", "Eye", "T"], unreal.CustomMaterialOutputType.CMOT_FLOAT3, -250, 0)
+    mel.connect_material_expressions(eye, "", direction, "Eye")
+    mel.connect_material_expressions(direction, "", city, "UVs")
+    for node, output, pin in [(city, "RGB", "City"), (glass, "", "UV"), (eye, "", "Eye"), (time, "", "T")]:
+        mel.connect_material_expressions(node, output, winter, pin)
+    mel.connect_material_property(winter, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mel.recompile_material(mat)
+    unreal.EditorAssetLibrary.save_loaded_asset(mat, only_if_is_dirty=False)
+
+    mat = room_material("M_LvivInterior")
+    uv = room_node(mat, unreal.MaterialExpressionTextureCoordinate, -950, -150)
+    tile = room_node(mat, unreal.MaterialExpressionVectorParameter, -950, 100, "Tile")
+    coords = room_shader(mat, "Inset atlas UV", """
+        return Tile.xy * 0.5 + 0.006 + saturate(UV) * 0.488;
+    """, ["UV", "Tile"], unreal.CustomMaterialOutputType.CMOT_FLOAT2, -710, 0)
+    sample = room_node(mat, unreal.MaterialExpressionTextureSample, -490, 0)
+    sample.set_editor_property("texture", textures["T_LvivInterior"])
+    tint = room_node(mat, unreal.MaterialExpressionVectorParameter, -490, 240, "Tint")
+    color = room_node(mat, unreal.MaterialExpressionMultiply, -230, 0)
+    mel.connect_material_expressions(uv, "", coords, "UV")
+    mel.connect_material_expressions(tile, "", coords, "Tile")
+    mel.connect_material_expressions(coords, "", sample, "UVs")
+    mel.connect_material_expressions(sample, "RGB", color, "A")
+    mel.connect_material_expressions(tint, "", color, "B")
+    mel.connect_material_property(color, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(room_node(mat, unreal.MaterialExpressionScalarParameter, -230, 200, "Roughness"),
+                                  "", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.recompile_material(mat)
+    unreal.EditorAssetLibrary.save_loaded_asset(mat, only_if_is_dirty=False)
+    for name, x, y, rgb, roughness in [
+        ("Wallpaper", 0, 0, (0.86, 0.38, 0.14), 0.85),
+        ("Parquet", 1, 0, (0.56, 0.55, 0.55), 0.53),
+        ("Plaster", 0, 1, (0.78, 0.82, 0.85), 0.92),
+        ("Kilim", 1, 1, (1, 0.9, 0.82), 0.95),
+        ("Paint", 0, 1, (0.88, 0.96, 0.94), 0.48),
+        ("Walnut", 0, 1, (0.27, 0.135, 0.068), 0.44),
+        ("Green", 0, 1, (0.065, 0.165, 0.14), 0.76),
+    ]:
+        create_material_instance("MI_Lviv" + name, mat, {"Tile": (x, y, 0, 1), "Tint": (*rgb, 1)},
+                                 {"Roughness": roughness})
+
+
 def build_materials(textures: dict) -> dict:
     ensure_dir(MATERIALS_DIR)
+    create_lviv_materials(textures)
+    create_tokyo_night_material(textures["T_TokyoNight"])
     m_base = create_base_material()
     m_brushed = create_brushed_dark_metal_material()
     m_esd = create_esd_mat_material()
@@ -1352,6 +1872,8 @@ def build_materials(textures: dict) -> dict:
     m_burn_spark = create_burn_spark_material()
     m_charred_comp = create_charred_component_material()
     m_solder_joint = create_solder_joint_material()
+    m_through_hole_pad = create_through_hole_pad_material()
+    m_tht_lead = create_tht_lead_material()
     m_flux_puddle = create_flux_puddle_material()
     m_solder_droplet = create_solder_droplet_material()
     m_tool_reticle = create_tool_reticle_ring_material()
@@ -1427,12 +1949,6 @@ def build_materials(textures: dict) -> dict:
                 "EmissiveColor": (0.25, 3.2, 4.0, 1.0),
             },
             scalars={"Roughness": 0.15, "Metallic": 0.0, "Specular": 0.5},
-        ),
-        "window_glass": create_material_instance(
-            "MI_WindowGlass",
-            m_base,
-            vectors={"BaseColor": (0.006, 0.009, 0.013, 1.0)},
-            scalars={"Roughness": 0.08, "Metallic": 0.15, "Specular": 0.8},
         ),
         "lamp_metal": create_material_instance(
             "MI_LampMetal",
@@ -1679,6 +2195,8 @@ def build_materials(textures: dict) -> dict:
         "burn_spark": m_burn_spark,
         "charred_component": m_charred_comp,
         "solder_joint": m_solder_joint,
+        "through_hole_pad": m_through_hole_pad,
+        "tht_lead": m_tht_lead,
         "flux_puddle": m_flux_puddle,
         "solder_droplet": m_solder_droplet,
         # --- Realistic Physical PBR Workbench Tool Materials ---
@@ -1865,7 +2383,7 @@ def build_level(mats: dict, meshes: dict) -> None:
     world_settings.set_editor_property("default_game_mode", gm_class)
     log(f"Set default_game_mode to {gm_class.get_path_name()}")
 
-    # 1. Black / Evangelion / Dark Tokyo Workbench & Window Room
+    # 1. Shared bench and switchable Lviv and Tokyo interiors
     bench_class = unreal.load_class(None, "/Script/CircuitScraper.WorkbenchBenchActor")
     bench = actor_sys.spawn_actor_from_class(bench_class, unreal.Vector(0.0, 0.0, 0.0), unreal.Rotator(0.0, 0.0, 0.0))
     bench.set_actor_label("WorkbenchBench")
@@ -1880,10 +2398,9 @@ def build_level(mats: dict, meshes: dict) -> None:
     bench.set_editor_property("amber_accent_material", mats["nerv_amber"])
     bench.set_editor_property("red_accent_material", mats["tokyo_red"])
     bench.set_editor_property("teal_accent_material", mats["tokyo_teal"])
-    bench.set_editor_property("window_glass_material", mats["window_glass"])
     bench.set_editor_property("ceiling_diffuser_material", mats["ceiling_diffuser"])
     refresh_actor(bench)
-    log("Spawned Spacious 4-Wall + Roof Tokyo WorkbenchBench actor.")
+    log("Spawned workbench with Lviv and Tokyo interiors.")
 
     # 2. Interactive Blender-authored 3D Digital Multimeter + Red/Black Probes
     dmm_class = unreal.load_class(None, "/Script/CircuitScraper.MultimeterActor")
@@ -1944,6 +2461,7 @@ def build_level(mats: dict, meshes: dict) -> None:
         "SM_NES_RadialCap": [mats["nes_cap_healthy"], mats["chrome"]],
         "SM_NES_RadialCapBulged": [mats["nes_cap_fault"], mats["chrome"]],
         "SM_NES_CeramicDisc": [mats["nes_ceramic"], mats["chrome"]],
+        "SM_NES_CeramicDisc_P5": [mats["nes_ceramic"], mats["chrome"]],
         "SM_NES_TrimmerCap": [mats["nes_header_white"], mats["gold_pad"]],
         "SM_NES_AxialDiode": [mats["nes_diode"], mats["chrome"]],
         "SM_NES_SIP5": [mats["nes_sip"], mats["chrome"]],
@@ -2025,6 +2543,9 @@ def build_level(mats: dict, meshes: dict) -> None:
         "SM_DMM_Body": [mats["dmm_faceplate"], mats["tool_matte_rubber"], mats["tool_brass"]],
         "SM_DMM_Dial": [mats["tool_polymer_dark"], mats["tool_led_amber"]],
         "SM_Probe_Handle": [mats["probe_red"], mats["tool_stainless"]],
+        "SM_THT_Pad_Circle": [mats["through_hole_pad"]],
+        "SM_THT_Pad_Rect": [mats["through_hole_pad"]],
+        "SM_THT_Lead": [mats["tht_lead"]],
     }
     for mname, mat_list in tool_mesh_mats.items():
         sm = meshes[mname]
@@ -2048,7 +2569,11 @@ def build_level(mats: dict, meshes: dict) -> None:
         "mesh_radial_cap": "SM_NES_RadialCap",
         "mesh_radial_cap_bulged": "SM_NES_RadialCapBulged",
         "mesh_ceramic_disc": "SM_NES_CeramicDisc",
+        "mesh_ceramic_disc_p5": "SM_NES_CeramicDisc_P5",
         "mesh_trimmer_cap": "SM_NES_TrimmerCap",
+        "mesh_tht_pad_circle": "SM_THT_Pad_Circle",
+        "mesh_tht_pad_rect": "SM_THT_Pad_Rect",
+        "mesh_tht_lead": "SM_THT_Lead",
         "mesh_axial_diode": "SM_NES_AxialDiode",
         "mesh_sip5": "SM_NES_SIP5",
         "mesh_sip7": "SM_NES_SIP7",
@@ -2139,6 +2664,8 @@ def build_level(mats: dict, meshes: dict) -> None:
         "burn_spark_material": mats["burn_spark"],
         "charred_component_material": mats["charred_component"],
         "solder_joint_material": mats["solder_joint"],
+        "through_hole_pad_material": mats["through_hole_pad"],
+        "tht_lead_material": mats["tht_lead"],
         "flux_puddle_material": mats["flux_puddle"],
         "solder_droplet_material": mats["solder_droplet"],
         "tool_reticle_material": mats["tool_reticle_ring"],
@@ -2186,6 +2713,7 @@ def build_level(mats: dict, meshes: dict) -> None:
     amber_rot = unreal.MathLibrary.find_look_at_rotation(amber_pos, unreal.Vector(0.0, 0.0, 10.0))
     amber_rim = actor_sys.spawn_actor_from_class(unreal.RectLight, amber_pos, amber_rot)
     amber_rim.set_actor_label("TokyoStreetAmberRim")
+    amber_rim.set_editor_property("tags", ["TokyoRim"])
     ac = amber_rim.get_editor_property("rect_light_component")
     set_if_has_prop(ac, "mobility", unreal.ComponentMobility.MOVABLE)
     set_if_has_prop(ac, "intensity_units", unreal.LightUnits.LUMENS)
@@ -2195,12 +2723,13 @@ def build_level(mats: dict, meshes: dict) -> None:
     set_if_has_prop(ac, "use_temperature", False)
     set_if_has_prop(ac, "light_color", unreal.Color(r=255, g=115, b=24, a=255))
     set_if_has_prop(ac, "cast_shadows", True)
-    log("Spawned TokyoStreetAmberRim (95 lm, shadow-casting through blinds).")
+    log("Spawned TokyoStreetAmberRim (95 lm, window fill).")
 
     teal_pos = unreal.Vector(64.0, -104.0, 72.0)
     teal_rot = unreal.MathLibrary.find_look_at_rotation(teal_pos, unreal.Vector(12.0, 10.0, 10.0))
     teal_rim = actor_sys.spawn_actor_from_class(unreal.RectLight, teal_pos, teal_rot)
     teal_rim.set_actor_label("TokyoAlleyTealRim")
+    teal_rim.set_editor_property("tags", ["TokyoRim"])
     tc = teal_rim.get_editor_property("rect_light_component")
     set_if_has_prop(tc, "mobility", unreal.ComponentMobility.MOVABLE)
     set_if_has_prop(tc, "intensity_units", unreal.LightUnits.LUMENS)

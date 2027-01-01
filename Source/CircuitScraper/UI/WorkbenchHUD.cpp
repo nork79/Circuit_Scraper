@@ -9,6 +9,9 @@
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "Engine/Texture2D.h"
+#include "UObject/ConstructorHelpers.h"
+#include "Workbench/WorkbenchBenchActor.h"
 #include "Engine/World.h"
 #include "Fonts/FontMeasure.h"
 #include "Fonts/SlateFontInfo.h"
@@ -91,6 +94,14 @@ namespace
 	}
 }
 
+AWorkbenchHUD::AWorkbenchHUD()
+{
+	static ConstructorHelpers::FObjectFinder<UTexture2D> Lviv(TEXT("/Game/Textures/T_LvivWinter"));
+	static ConstructorHelpers::FObjectFinder<UTexture2D> Tokyo(TEXT("/Game/Textures/T_TokyoNight"));
+	LvivPreview = Lviv.Object;
+	TokyoPreview = Tokyo.Object;
+}
+
 void AWorkbenchHUD::ToggleBoardNavDrawer()
 {
 	SetBoardNavDrawerOpen(!bBoardNavOpen);
@@ -102,7 +113,7 @@ void AWorkbenchHUD::SetBoardNavDrawerOpen(bool bOpen)
 	if (bOpen)
 	{
 		bProblemsDrawerOpen = false;
-		bBrightnessDrawerOpen = false;
+		SetBrightnessDrawerOpen(false);
 	}
 }
 
@@ -117,7 +128,7 @@ void AWorkbenchHUD::SetProblemsDrawerOpen(bool bOpen)
 	if (bOpen)
 	{
 		bBoardNavOpen = false;
-		bBrightnessDrawerOpen = false;
+		SetBrightnessDrawerOpen(false);
 	}
 }
 
@@ -136,7 +147,7 @@ void AWorkbenchHUD::SetBrightnessDrawerOpen(bool bOpen)
 	}
 	else
 	{
-		bDraggingBrightnessSlider = false;
+		EndBrightnessSliderDrag();
 	}
 }
 
@@ -152,7 +163,12 @@ void AWorkbenchHUD::UpdateBrightnessSliderDrag(const FVector2D& ScreenPos, AWork
 
 void AWorkbenchHUD::EndBrightnessSliderDrag()
 {
+	if (!bDraggingBrightnessSlider) return;
 	bDraggingBrightnessSlider = false;
+	if (auto* PC = Cast<AWorkbenchPlayerController>(GetOwningPlayerController()))
+	{
+		PC->SaveWorkspaceSettings();
+	}
 }
 
 void AWorkbenchHUD::UpdateMultimeterDialDrag(const FVector2D& ScreenPos, AWorkbenchPlayerController* PC)
@@ -656,6 +672,7 @@ bool AWorkbenchHUD::HandleMouseClick(const FVector2D& ScreenPos, AWorkbenchPlaye
 		return false;
 	}
 
+	if (HandleSettingsClick(ScreenPos, PC)) return true;
 	if (PC->IsReworkToolActive() && ReworkPanel.Press(ScreenPos))
 	{
 		return true;
@@ -835,33 +852,6 @@ bool AWorkbenchHUD::HandleMouseClick(const FVector2D& ScreenPos, AWorkbenchPlaye
 		}
 	}
 
-	if (BrightnessDrawerAnimAlpha > 0.25f)
-	{
-		if (BrightnessCloseButtonRect.Contains(ScreenPos))
-		{
-			SetBrightnessDrawerOpen(false);
-			return true;
-		}
-		if (BrightnessSliderTrackRect.Contains(ScreenPos))
-		{
-			bDraggingBrightnessSlider = true;
-			UpdateBrightnessSliderDrag(ScreenPos, PC);
-			return true;
-		}
-		for (const auto& Pair : BrightnessPresetRects)
-		{
-			if (Pair.Value.Contains(ScreenPos))
-			{
-				PC->SetSceneBrightness(Pair.Key);
-				return true;
-			}
-		}
-		if (BrightnessDrawerPanelRect.Contains(ScreenPos))
-		{
-			return true;
-		}
-	}
-
 	if (DrawerAnimAlpha < 0.85f && ProblemsDrawerAnimAlpha < 0.85f && BrightnessDrawerAnimAlpha < 0.85f)
 	{
 		for (const auto& Pair : RailTabRects)
@@ -877,14 +867,52 @@ bool AWorkbenchHUD::HandleMouseClick(const FVector2D& ScreenPos, AWorkbenchPlaye
 			ToggleProblemsDrawer();
 			return true;
 		}
-		if (BrightnessRailButtonRect.Contains(ScreenPos))
-		{
-			ToggleBrightnessDrawer();
-			return true;
-		}
 	}
 
 	return false;
+}
+
+bool AWorkbenchHUD::HandleSettingsClick(const FVector2D& ScreenPos, AWorkbenchPlayerController* PC)
+{
+	if (!PC) return false;
+	if (BrightnessRailButtonRect.W() > 0 && BrightnessRailButtonRect.Contains(ScreenPos))
+	{
+		PC->ToggleBrightnessDrawer();
+		return true;
+	}
+	if (BrightnessDrawerAnimAlpha <= 0.01f || !BrightnessDrawerPanelRect.Contains(ScreenPos)) return false;
+	if (!bBrightnessDrawerOpen) return true;
+	if (BrightnessCloseButtonRect.Contains(ScreenPos))
+	{
+		PC->ToggleBrightnessDrawer();
+		return true;
+	}
+	for (const auto& Pair : WorkspaceRects)
+	{
+		if (Pair.Value.Contains(ScreenPos))
+		{
+			if (auto* Bench = PC->GetWorkbench())
+			{
+				Bench->SetWorkspace(Pair.Key);
+				PC->SaveWorkspaceSettings();
+			}
+			return true;
+		}
+	}
+	if (BrightnessSliderTrackRect.Contains(ScreenPos))
+	{
+		bDraggingBrightnessSlider = true;
+		UpdateBrightnessSliderDrag(ScreenPos, PC);
+	}
+	for (const auto& Pair : BrightnessPresetRects)
+	{
+		if (Pair.Value.Contains(ScreenPos))
+		{
+			PC->SetSceneBrightness(Pair.Key);
+			PC->SaveWorkspaceSettings();
+		}
+	}
+	return true;
 }
 
 // ============================================================================
@@ -2022,28 +2050,23 @@ void AWorkbenchHUD::DrawProblemsNavigation(
 }
 
 // ============================================================================
-// Left-Side Brightness Drawer
+// Left-side workspace and lighting settings
 // ============================================================================
 
-void AWorkbenchHUD::DrawBrightnessIcon(float X, float Y, float W, float H, const FLinearColor& Accent)
+void AWorkbenchHUD::DrawSettingsIcon(float X, float Y, float W, float H, const FLinearColor& Accent)
 {
-	const FLinearColor DarkBg(0.015f, 0.018f, 0.024f, 0.95f);
-	DrawRect(DarkBg, X, Y, W, H);
-	DrawRect(Accent * FLinearColor(1, 1, 1, 0.25f), X + 1.0f, Y + 1.0f, W - 2.0f, H - 2.0f);
-	const float CX = X + W * 0.5f;
-	const float CY = Y + H * 0.5f;
-	DrawFilledCircle(FVector2D(CX, CY), 5.5f, Accent, 18);
-	DrawRect(Accent, CX - 1.2f, CY - 12.0f, 2.4f, 4.5f);
-	DrawRect(Accent, CX - 1.2f, CY + 7.5f, 2.4f, 4.5f);
-	DrawRect(Accent, CX - 12.0f, CY - 1.2f, 4.5f, 2.4f);
-	DrawRect(Accent, CX + 7.5f, CY - 1.2f, 4.5f, 2.4f);
-	DrawRect(Accent, CX - 9.0f, CY - 9.0f, 3.0f, 3.0f);
-	DrawRect(Accent, CX + 6.0f, CY - 9.0f, 3.0f, 3.0f);
-	DrawRect(Accent, CX - 9.0f, CY + 6.0f, 3.0f, 3.0f);
-	DrawRect(Accent, CX + 6.0f, CY + 6.0f, 3.0f, 3.0f);
+	const FVector2D Centre(X + W/2, Y + H/2);
+	const float R = FMath::Min(W, H) * 0.39f;
+	DrawCircleRing(Centre, R*0.33f, R*0.75f, Accent);
+	for (int32 I = 0; I < 8; ++I)
+	{
+		const double Angle = I * UE_DOUBLE_PI / 4;
+		const FVector2D Axis(FMath::Cos(Angle), FMath::Sin(Angle));
+		DrawThickLine(Centre + Axis*R*0.64, Centre + Axis*R, Accent, R*0.32f);
+	}
 }
 
-void AWorkbenchHUD::DrawBrightnessNavigation(
+void AWorkbenchHUD::DrawSettings(
 	float ScreenW,
 	float ScreenH,
 	float UIScale,
@@ -2066,7 +2089,7 @@ void AWorkbenchHUD::DrawBrightnessNavigation(
 
 	const FSlateFontInfo HeaderFont = MakeHUDFont(BaseFont, 15.0f * UIScale, true);
 	const FSlateFontInfo ReadoutFont = MakeHUDFont(BaseFont, 14.0f * UIScale, true);
-	const FSlateFontInfo BadgeFont = MakeHUDFont(BaseFont, 11.5f * UIScale, true);
+	const FSlateFontInfo BadgeFont = MakeHUDFont(BaseFont, 10.0f * UIScale, true);
 	const FSlateFontInfo PresetFont = MakeHUDFont(BaseFont, 12.5f * UIScale, true);
 	const FSlateFontInfo PeekFont = MakeHUDFont(BaseFont, 13.5f * UIScale, true);
 
@@ -2082,11 +2105,12 @@ void AWorkbenchHUD::DrawBrightnessNavigation(
 	const float ExposureEV = PC ? PC->GetSceneExposureBias() : -0.55f;
 	const int32 Pct = FMath::RoundToInt(Brightness * 100.0f);
 
-	BrightnessToggleButtonRect = { FVector2D::ZeroVector, FVector2D::ZeroVector };
+	const auto* Camera = PC ? Cast<AWorkbenchCameraPawn>(PC->GetPawn()) : nullptr;
+	const bool bWalking = Camera && Camera->IsWalking();
 
-	// Left-Edge Quick-Rail BRIGHTNESS Button
+	// Left-Edge Quick-Rail Settings Button
 	BrightnessRailButtonRect = { FVector2D::ZeroVector, FVector2D::ZeroVector };
-	if (DrawerAnimAlpha < 0.85f && ProblemsDrawerAnimAlpha < 0.85f && BrightnessDrawerAnimAlpha < 0.85f)
+	if (!bWalking && DrawerAnimAlpha < 0.85f && ProblemsDrawerAnimAlpha < 0.85f && BrightnessDrawerAnimAlpha < 0.85f)
 	{
 		const float RailAlpha = 1.0f - FMath::Clamp(FMath::Max3(DrawerAnimAlpha, ProblemsDrawerAnimAlpha, BrightnessDrawerAnimAlpha) / 0.85f, 0.0f, 1.0f);
 		const int32 NumBoards = AMotherboardActor::GetAvailableMotherboards().Num();
@@ -2109,12 +2133,12 @@ void AWorkbenchHUD::DrawBrightnessNavigation(
 		DrawRect(FLinearColor(0.020f, 0.018f, 0.014f, (bRailHover ? 0.98f : 0.90f) * RailAlpha), BX, BY, RailW, BH);
 		DrawRect(BrightGold * FLinearColor(1, 1, 1, (bRailHover ? 1.0f : 0.72f) * RailAlpha), BX, BY, 4.0f, BH);
 		DrawRect(BrightGold * FLinearColor(1, 1, 1, 0.30f * RailAlpha), BX, BY + BH - 1.0f, RailW, 1.0f);
-		DrawHUDTextCentered(TEXT("LUM"), (bRailHover ? BrightGold : TextPrimary) * FLinearColor(1, 1, 1, RailAlpha), BX, BY + 2.0f * UIScale, RailW, 20.0f * UIScale, BadgeFont);
-		DrawBrightnessIcon(BX + 10.0f * UIScale, BY + 25.0f * UIScale, RailW - 20.0f * UIScale, BH - 34.0f * UIScale, BrightGold * FLinearColor(1, 1, 1, RailAlpha));
+		DrawHUDTextCentered(TEXT("Settings"), (bRailHover ? BrightGold : TextPrimary) * FLinearColor(1, 1, 1, RailAlpha), BX, BY + 2.0f * UIScale, RailW, 20.0f * UIScale, BadgeFont);
+		DrawSettingsIcon(BX + 10.0f * UIScale, BY + 25.0f * UIScale, RailW - 20.0f * UIScale, BH - 34.0f * UIScale, BrightGold * FLinearColor(1, 1, 1, RailAlpha));
 
 		if (bRailHover && RailAlpha > 0.6f)
 		{
-			const FString Peek = FString::Printf(TEXT("BRIGHTNESS // %d%% — Scene Brightness Slider"), Pct);
+			const FString Peek = TEXT("Settings [O]   /   Workspace and brightness");
 			const FVector2D TSz = MeasureHUDText(Peek, PeekFont);
 			const float TipX = RailW + 8.0f;
 			const float TipH = TSz.Y + 16.0f * UIScale;
@@ -2125,11 +2149,11 @@ void AWorkbenchHUD::DrawBrightnessNavigation(
 		}
 	}
 
-	// Slide-Out Brightness Slider Drawer
+	WorkspaceRects.Reset();
 	BrightnessPresetRects.Reset();
 	BrightnessSliderTrackRect = { FVector2D::ZeroVector, FVector2D::ZeroVector };
-	const float DrawerW = FMath::Min(420.0f * UIScale, ScreenW * 0.40f);
-	const float DrawerH = 208.0f * UIScale;
+	const float DrawerW = FMath::Min(420.0f * UIScale, ScreenW - 16.0f);
+	const float DrawerH = 390.0f * UIScale;
 	const float DrawerY = 22.0f;
 	const float HeaderH = 46.0f * UIScale;
 	const float DrawerX = FMath::Lerp(-DrawerW - 16.0f, 0.0f, BrightnessDrawerAnimAlpha);
@@ -2144,7 +2168,7 @@ void AWorkbenchHUD::DrawBrightnessNavigation(
 
 		// Header
 		DrawRect(FLinearColor(0.022f, 0.026f, 0.034f, 0.98f), DrawerX, DrawerY, DrawerW - 2.5f, HeaderH);
-		DrawHUDText(TEXT("LIGHTING // SCENE BRIGHTNESS"), BrightGold, DrawerX + 16.0f * UIScale, DrawerY + (HeaderH - MeasureHUDText(TEXT("A"), HeaderFont).Y) * 0.5f, HeaderFont);
+		DrawHUDText(TEXT("SETTINGS     /     WORKSPACE"), BrightGold, DrawerX + 16.0f * UIScale, DrawerY + (HeaderH - MeasureHUDText(TEXT("A"), HeaderFont).Y) * 0.5f, HeaderFont);
 
 		const float CloseSz = 32.0f * UIScale;
 		const float CX = DrawerX + DrawerW - CloseSz - 10.0f * UIScale;
@@ -2154,17 +2178,48 @@ void AWorkbenchHUD::DrawBrightnessNavigation(
 		DrawRect(bCloseHover ? FLinearColor(0.45f, 0.06f, 0.06f, 0.96f) : FLinearColor(0.07f, 0.08f, 0.10f, 0.94f), CX, CY, CloseSz, CloseSz);
 		DrawHUDTextCentered(TEXT("X"), bCloseHover ? FLinearColor::White : TextMuted, CX, CY, CloseSz, CloseSz, PresetFont);
 
-		// Readout row
-		const float ReadoutY = DrawerY + HeaderH + 14.0f * UIScale;
-		DrawHUDText(FString::Printf(TEXT("BRIGHTNESS: %d%%"), Pct), FLinearColor::White, DrawerX + 16.0f * UIScale, ReadoutY, ReadoutFont);
+		const auto* Bench = PC ? PC->GetWorkbench() : nullptr;
+		const float Left = DrawerX + 16.0f * UIScale;
+		const float Width = DrawerW - 34.0f * UIScale;
+		float RowY = DrawerY + HeaderH + 12.0f * UIScale;
+		auto DrawRoom = [&](EWorkbenchWorkspace Room, const TCHAR* Title, const TCHAR* Detail, UTexture2D* Preview)
+		{
+			const float Height = 64.0f * UIScale;
+			const FUIHitRect Bounds{{Left, RowY}, {Left + Width, RowY + Height}};
+			WorkspaceRects.Emplace(Room, Bounds);
+			const bool bActive = Bench && Bench->GetWorkspace() == Room;
+			const bool bHover = Bounds.Contains(MousePos);
+			const FLinearColor Ink = bActive ? BrightGold : (bHover ? TextPrimary : TextMuted);
+			DrawRect(bActive ? FLinearColor(0.10f,0.075f,0.034f) : (bHover ? FLinearColor(0.06f,0.08f,0.10f)
+				: FLinearColor(0.025f,0.032f,0.044f)), Left, RowY, Width, Height);
+			DrawRect(Ink, Left, RowY, 3, Height);
+			if (Preview)
+			{
+				DrawTexture(Preview, Left + 11*UIScale, RowY + 8*UIScale, 114*UIScale, 48*UIScale, 0,0,1,1);
+			}
+			const float TextX = Left + 137*UIScale;
+			DrawHUDText(Title, bActive ? BrightGold : TextPrimary, TextX, RowY + 9*UIScale, ReadoutFont);
+			DrawHUDText(Detail, TextMuted, TextX, RowY + 34*UIScale, PresetFont);
+			const FVector2D Mark(Left + Width - 19*UIScale, RowY + Height/2);
+			DrawCircleRing(Mark, 6*UIScale, 8*UIScale, Ink);
+			if (bActive) DrawFilledCircle(Mark, 4*UIScale, Ink);
+			RowY += Height + 7*UIScale;
+		};
+		DrawRoom(EWorkbenchWorkspace::Lviv, TEXT("Lviv apartment"), TEXT("11th floor   /   Snow"), LvivPreview);
+		DrawRoom(EWorkbenchWorkspace::Tokyo, TEXT("Tokyo lab"), TEXT("Neon skyline   /   Night"), TokyoPreview);
+		DrawHUDText(bWalking ? TEXT("O   Resume walking") : TEXT("V   Walk around the room"), TextMuted,
+			Left, RowY + 2*UIScale, PresetFont);
+		DrawRect(FLinearColor(0.1f,0.12f,0.15f), Left, RowY + 30*UIScale, Width, 1);
+		const float ReadoutY = DrawerY + HeaderH + 196.0f * UIScale;
+		DrawHUDText(FString::Printf(TEXT("BRIGHTNESS    %d%%"), Pct), FLinearColor::White, DrawerX + 16.0f * UIScale, ReadoutY, ReadoutFont);
 		const FString EVStr = FString::Printf(TEXT("(%+.2f EV)"), ExposureEV);
 		const FVector2D EVSz = MeasureHUDText(EVStr, ReadoutFont);
 		DrawHUDText(EVStr, TextMuted, DrawerX + DrawerW - 18.0f * UIScale - EVSz.X, ReadoutY, ReadoutFont);
 
 		// Draggable Slider Track
-		const float TrackX = DrawerX + 16.0f * UIScale;
+		const float TrackX = Left;
 		const float TrackY = ReadoutY + 32.0f * UIScale;
-		const float TrackW = DrawerW - 34.0f * UIScale;
+		const float TrackW = Width;
 		const float HitH = 30.0f * UIScale;
 		BrightnessSliderTrackRect = { FVector2D(TrackX, TrackY), FVector2D(TrackX + TrackW, TrackY + HitH) };
 		const bool bTrackHover = BrightnessSliderTrackRect.Contains(MousePos) || bDraggingBrightnessSlider;
@@ -2239,6 +2294,18 @@ void AWorkbenchHUD::DrawHUD()
 
 	const AWorkbenchPlayerController* PC = Cast<AWorkbenchPlayerController>(GetOwningPlayerController());
 	const AWorkbenchCameraPawn* BenchPawn = PC ? Cast<AWorkbenchCameraPawn>(PC->GetPawn()) : nullptr;
+	if (BenchPawn && BenchPawn->IsWalking())
+	{
+		const FSlateFontInfo Font = MakeHUDFont(BaseFont, 12.5f * UIScale, true);
+		const FString Hint = TEXT("WASD Walk    |    Mouse Look    |    O Settings    |    V Back to bench");
+		const FVector2D Size = MeasureHUDText(Hint, Font);
+		const float X = (ScreenW - Size.X) * 0.5f;
+		const float Y = ScreenH - Size.Y - 24 * UIScale;
+		DrawRect(PanelBg, X - 14, Y - 7, Size.X + 28, Size.Y + 14);
+		DrawHUDText(Hint, TextPrimary, X, Y, Font);
+		DrawSettings(ScreenW, ScreenH, UIScale, PC, BaseFont);
+		return;
+	}
 	const AMotherboardActor* Board = PC ? PC->GetMotherboard() : nullptr;
 	const AMultimeterActor* Meter = PC ? PC->GetMultimeter() : nullptr;
 	const UCircuitGraphComponent* Graph = Board ? Board->CircuitGraph.Get() : nullptr;
@@ -2257,7 +2324,7 @@ void AWorkbenchHUD::DrawHUD()
 	const FSlateFontInfo TooltipFont = MakeHUDFont(BaseFont, 12.5f * UIScale, true);
 
 	// --- Precompute Bottom Control Hint Strip & Hotbar geometry (needed so Multimeter fits cleanly above) ---
-	const FString HintText = TEXT("1-8 Tools  |  TAB Next Tool  |  M Mode/Temp  |  X Swap/Extract  |  P PWR  |  B Flip  |  R Reset  |  N Boards  |  J Problems  |  K New Fault");
+	const FString HintText = TEXT("1-8 Tools  |  V Walk  |  TAB Next  |  M Mode/Temp  |  X Swap/Extract  |  P PWR  |  B Flip  |  R Reset  |  N Boards  |  J Problems  |  K New Fault");
 	float HintPt = 12.5f * UIScale;
 	FSlateFontInfo HintStripFont = MakeHUDFont(BaseFont, HintPt, true);
 	if (MeasureHUDText(HintText, HintStripFont).X > ScreenW - 44.0f)
@@ -2278,10 +2345,9 @@ void AWorkbenchHUD::DrawHUD()
 	const float HotbarX = (ScreenW - HotbarW) * 0.5f;
 	const float HotbarY = StripY - SlotH - 10.0f * UIScale;
 
-	// --- Left-Side Board Bay, Problems & Brightness Navigation ---
+	// --- Left-Side Board Bay & Problems Navigation ---
 	DrawBoardBayNavigation(ScreenW, ScreenH, UIScale, PC, ActiveProfile, BoardInfo.AccentColor, BaseFont);
 	DrawProblemsNavigation(ScreenW, ScreenH, UIScale, PC, Board, BaseFont);
-	DrawBrightnessNavigation(ScreenW, ScreenH, UIScale, PC, BaseFont);
 
 	// --- Top-Right Square Cursor Magnifier Loupe ---
 	const float LoupeSize = 244.0f * UIScale;
@@ -2898,4 +2964,5 @@ void AWorkbenchHUD::DrawHUD()
 	// --- Bottom Control Hint Strip ---
 	DrawRect(PanelBg, StripX, StripY, StripW, StripH);
 	DrawHUDTextCentered(HintText, TextPrimary, StripX, StripY, StripW, StripH, HintStripFont);
+	DrawSettings(ScreenW, ScreenH, UIScale, PC, BaseFont);
 }

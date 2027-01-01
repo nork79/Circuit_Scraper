@@ -1,7 +1,6 @@
 """
 Offscreen screenshot capture script for CircuitScraper L_Workbench.
-Captures 3 views: Hero workbench, Wide 4-wall room front (with Japanese neon window sign),
-and Reverse room view (showing front entry door, right server rack, and roof beams).
+Captures the standing room, window and ceiling views plus bench and macro shots.
 """
 
 import os
@@ -40,6 +39,20 @@ def capture_view(world, actor_sys, name: str, cam_pos: unreal.Vector, target_pos
     return out_path
 
 
+def capture_room(world, actor_sys):
+    # Same eye height, starting pitch and horizontal FOV as the walk camera.
+    for name, position, target, fov in [
+        ("preview_room", (86, 222, 87), (86, 122, 48.61), 100),
+        ("preview_window", (124, -28, 87), (124, -128, 87), 85),
+        ("preview_ceiling", (86, 222, 87), (86, 220.25, 187), 85),
+        ("preview_aisle", (140, 130, 78), (-20, 25, 18), 85),
+        ("preview_pc", (110, 95, 62), (248, 8, 8), 74),
+        ("preview_heater", (130, 115, 58), (272, 185, -24), 78),
+        ("preview_back_door", (95, 25, 78), (45, 235, 28), 95),
+    ]:
+        capture_view(world, actor_sys, name, unreal.Vector(*position), unreal.Vector(*target), fov)
+
+
 def main() -> None:
     level_sys = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
     actor_sys = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
@@ -48,6 +61,8 @@ def main() -> None:
         raise RuntimeError(f"Failed to load {LEVEL_PATH}")
 
     world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
+
+    capture_room(world, actor_sys)
 
     # 1. Full L-shaped NES-001 Motherboard Hero View
     capture_view(

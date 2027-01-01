@@ -11,12 +11,15 @@ class UStaticMeshComponent;
 class UMaterialInterface;
 class USceneComponent;
 
+UENUM(BlueprintType)
+enum class EWorkbenchWorkspace : uint8
+{
+	Lviv,
+	Tokyo
+};
+
 /**
- * Spacious 4-wall + roof stealth black Evangelion / NERV electronics lab
- * (400 x 340 x 258 cm) featuring a wide steel-mullioned shop window with a
- * glowing 3D Japanese neon sign ("東京電子"), Venetian blinds, NERV telemetry
- * console, tool rack, storage shelves, server rack, industrial steel entry door,
- * overhead ceiling beams, HVAC duct, linear shop lights, and a dark Tokyo night alley outside.
+ * Shared electronics workbench surrounded by a switchable, walkable room.
  *
  * Coordinate convention:
  *   Top surface of the ESD mat lies exactly at local Z = 0.0 cm, centered at (0, 0, 0).
@@ -30,6 +33,17 @@ public:
 	AWorkbenchBenchActor();
 
 	virtual void OnConstruction(const FTransform& Transform) override;
+
+	UFUNCTION(BlueprintCallable, Category = "Workbench")
+	void SetWorkspace(EWorkbenchWorkspace Workspace);
+
+	EWorkbenchWorkspace GetWorkspace() const { return ActiveWorkspace; }
+
+	// The board, tools and inspection pivot share a fixed origin at the work mat.
+	static FVector RoomOffset(EWorkbenchWorkspace Workspace)
+	{
+		return Workspace == EWorkbenchWorkspace::Lviv ? FVector(86, 90, 0) : FVector::ZeroVector;
+	}
 
 	UFUNCTION(BlueprintPure, Category = "Workbench")
 	float GetWorkSurfaceZ() const { return GetActorLocation().Z; }
@@ -71,15 +85,34 @@ public:
 	TObjectPtr<UMaterialInterface> TealAccentMaterial;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials")
-	TObjectPtr<UMaterialInterface> WindowGlassMaterial;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Materials")
 	TObjectPtr<UMaterialInterface> CeilingDiffuserMaterial;
 
 protected:
 	virtual void BeginPlay() override;
 
 private:
+	void BuildTokyoRoom();
+	void BuildLvivRoom();
+
+	EWorkbenchWorkspace ActiveWorkspace = EWorkbenchWorkspace::Lviv;
+
+	// Null while constructing parts shared between workspaces.
+	TArray<TObjectPtr<USceneComponent>>* BuildingRoom = nullptr;
+
+	// These lists index native subobjects. A saved map can contain obsolete entries
+	// after a room redesign, so keep the lists built by the current constructor.
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<USceneComponent>> TokyoParts;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<USceneComponent>> LvivParts;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> RoomBlockers;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> ApartmentDesktop;
+
 	UStaticMeshComponent* CreatePartMesh(
 		FName PartName,
 		UStaticMesh* Mesh,
@@ -111,7 +144,7 @@ private:
 		float YPos,
 		float TubeDiamCm);
 
-	void BuildJapaneseNeonWindowSign();
+	void BuildJapaneseNeonSign(float SignY);
 
 	void ApplyMaterials();
 	void AssignMaterialOrFallback(
@@ -134,43 +167,40 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> FallbackBaseMaterial;
 
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> BenchSurfaceParts;
 
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> ESDMatParts;
 
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> ESDTrimParts;
 
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> MetalParts;
 
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> BackdropParts;
 
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> ChassisDarkParts;
 
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> HazardParts;
 
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> EvaConsoleParts;
 
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> AmberParts;
 
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> RedParts;
 
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> TealParts;
 
-	UPROPERTY()
-	TArray<TObjectPtr<UStaticMeshComponent>> WindowGlassParts;
-
-	UPROPERTY()
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> CeilingLightParts;
 
 	static constexpr float MatWidthX = 60.0f;

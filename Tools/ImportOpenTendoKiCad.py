@@ -373,7 +373,9 @@ def main():
         seen_pad_keys = set()
         for pad in find_children(fp, "pad"):
             pnum = str(pad[1]) if len(pad) > 1 else ""
-            px_l, py_l, _ = parse_xy_rot(find_child(pad, "at"))
+            pad_type = str(pad[2]) if len(pad) > 2 else "thru_hole"
+            pad_shape = str(pad[3]) if len(pad) > 3 else "circle"
+            px_l, py_l, pad_rot_deg = parse_xy_rot(find_child(pad, "at"))
             # KiCad PCB footprint rotation (CCW in Y-down screen space):
             px_w_mm = fx_mm + (px_l * ca + py_l * sa)
             py_w_mm = fy_mm + (-px_l * sa + py_l * ca)
@@ -386,6 +388,18 @@ def main():
             sz_node = find_child(pad, "size")
             pw_cm = round(float(sz_node[1]) * SCALE_CM_PER_MM, 4) if sz_node else 0.16
             ph_cm = round(float(sz_node[2]) * SCALE_CM_PER_MM, 4) if (sz_node and len(sz_node) >= 3) else pw_cm
+
+            dr_node = find_child(pad, "drill")
+            if dr_node and len(dr_node) >= 4 and str(dr_node[1]) == "oval":
+                drill_w_cm = round(float(dr_node[2]) * SCALE_CM_PER_MM, 4)
+                drill_h_cm = round(float(dr_node[3]) * SCALE_CM_PER_MM, 4)
+            elif dr_node and len(dr_node) >= 2:
+                d_cm = round(float(dr_node[1]) * SCALE_CM_PER_MM, 4)
+                drill_w_cm = d_cm
+                drill_h_cm = d_cm
+            else:
+                drill_w_cm = 0.0
+                drill_h_cm = 0.0
 
             # Deduplicate multi-hole mechanical ground lugs sharing same coordinate
             pkey = (pnum, round(px_cm, 2), round(py_cm, 2))
@@ -408,6 +422,11 @@ def main():
                 "w_cm": pw_cm,
                 "h_cm": ph_cm,
                 "net": net_name,
+                "pad_type": pad_type,
+                "pad_shape": pad_shape,
+                "pad_rot_deg": round(pad_rot_deg, 2),
+                "drill_w_cm": drill_w_cm,
+                "drill_h_cm": drill_h_cm,
             })
 
         # Compute centroid of pads (useful for off-center footprints like P1 72-pin edge slot or U6!)

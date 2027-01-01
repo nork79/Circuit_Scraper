@@ -1,0 +1,7 @@
+# Tokyo night panorama
+
+The built-in image generator produced [T_TokyoNight.png](T_TokyoNight.png) for the lab window. The view is an imagined Tokyo skyline. The Unreal scene builder imports it as `/Game/Textures/T_TokyoNight` and creates `/Game/Materials/M_TokyoNight`.
+
+## Generation prompt
+
+Ultra wide panoramic 2.5:1 high-resolution night photography of contemporary Tokyo viewed from high up, 30th floor, for a realistic game environment background. Full bleed pure exterior cityscape only, a 160-degree cylindrical panorama, level straight horizon running across the exact vertical midpoint. The instantly recognizable orange illuminated Tokyo Tower rises slightly right of center at 57% of frame width, its tip a quarter of the way down the picture. Dense layers of detailed high rise offices and smaller rooftops all the way to both edges, little red aviation lights, glowing cool and warm windows, teal and red Japanese neon, streaks of traffic on a curving elevated expressway far below in the lower half. Moody deep midnight indigo sky fading to luminous blue violet haze at the horizon with faint low broken clouds. Rich realistic colors, crisp sharp distant detail, controlled cinematic contrast, atmospheric depth, no blown highlights. Absolutely no borders, no text overlay, no window frame, no glass reflections, no indoor objects, no railings, no people, no foreground blocking the view, no logo. Maximize horizontal resolution.

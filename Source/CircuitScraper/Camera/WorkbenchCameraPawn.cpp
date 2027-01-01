@@ -5,8 +5,11 @@
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/SceneComponent.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "Misc/App.h"
+#include "Workbench/WorkbenchBenchActor.h"
 
 AWorkbenchCameraPawn::AWorkbenchCameraPawn()
 {
@@ -19,10 +22,9 @@ AWorkbenchCameraPawn::AWorkbenchCameraPawn()
 	CameraBoom->SetupAttachment(FocusPivot);
 	CameraBoom->bDoCollisionTest = false;
 	CameraBoom->bUsePawnControlRotation = false;
-	CameraBoom->bEnableCameraLag = true;
-	CameraBoom->CameraLagSpeed = 14.0f;
-	CameraBoom->bEnableCameraRotationLag = true;
-	CameraBoom->CameraRotationLagSpeed = 16.0f;
+	// Inspection is smoothed once in Tick. First-person look must track the mouse directly.
+	CameraBoom->bEnableCameraLag = false;
+	CameraBoom->bEnableCameraRotationLag = false;
 	CameraBoom->TargetArmLength = DefaultArmLength;
 	CameraBoom->SetRelativeRotation(FRotator(DefaultPitch, DefaultYaw, 0.0f));
 
@@ -58,6 +60,12 @@ void AWorkbenchCameraPawn::BeginPlay()
 {
 	Super::BeginPlay();
 
+	for (TActorIterator<AWorkbenchBenchActor> It(GetWorld()); It; ++It)
+	{
+		Bench = *It;
+		break;
+	}
+
 	TargetYaw = DefaultYaw;
 	TargetPitch = FMath::Clamp(DefaultPitch, MinPitch, MaxPitch);
 	TargetArmLength = FMath::Clamp(DefaultArmLength, MinArmLength, MaxArmLength);
@@ -86,6 +94,18 @@ void AWorkbenchCameraPawn::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
+	if (bWalking)
+	{
+		// A workspace change can put the previous walking position inside a wall.
+		if (WalkRoomOffset != GetRoomOffset())
+		{
+			SetRoomOverviewView();
+			return;
+		}
+		ApplyCameraTransform();
+		return;
+	}
+
 	CurrentYaw = FMath::FInterpTo(CurrentYaw, TargetYaw, DeltaTime, InterpSpeed);
 	CurrentPitch = FMath::FInterpTo(CurrentPitch, TargetPitch, DeltaTime, InterpSpeed);
 	CurrentArmLength = FMath::FInterpTo(CurrentArmLength, TargetArmLength, DeltaTime, InterpSpeed);
@@ -96,6 +116,12 @@ void AWorkbenchCameraPawn::Tick(float DeltaTime)
 
 void AWorkbenchCameraPawn::AddOrbitDelta(float DeltaYawDeg, float DeltaPitchDeg)
 {
+	if (bWalking)
+	{
+		CurrentYaw = FRotator::NormalizeAxis(CurrentYaw + DeltaYawDeg);
+		CurrentPitch = FMath::Clamp(CurrentPitch + DeltaPitchDeg, -89.0f, 89.0f);
+		return;
+	}
 	TargetYaw += DeltaYawDeg;
 	TargetPitch = FMath::Clamp(TargetPitch + DeltaPitchDeg, MinPitch, MaxPitch);
 }
@@ -124,6 +150,7 @@ void AWorkbenchCameraPawn::AddZoomDelta(float WheelDelta)
 
 void AWorkbenchCameraPawn::ResetView()
 {
+	ReturnToBench();
 	TargetYaw = DefaultYaw;
 	TargetPitch = FMath::Clamp(DefaultPitch, MinPitch, MaxPitch);
 	TargetArmLength = FMath::Clamp(DefaultArmLength, MinArmLength, MaxArmLength);
@@ -132,18 +159,79 @@ void AWorkbenchCameraPawn::ResetView()
 
 void AWorkbenchCameraPawn::SetTopDownInspectionView()
 {
+	ReturnToBench();
 	TargetYaw = DefaultYaw;
 	TargetPitch = FMath::Clamp(-85.0f, MinPitch, MaxPitch);
 	TargetArmLength = FMath::Clamp(42.0f, MinArmLength, MaxArmLength);
 	TargetPivotLocation = DefaultPivot;
 }
 
+FVector AWorkbenchCameraPawn::GetRoomOffset() const
+{
+	return Bench.IsValid() ? AWorkbenchBenchActor::RoomOffset(Bench->GetWorkspace()) : FVector::ZeroVector;
+}
+
 void AWorkbenchCameraPawn::SetRoomOverviewView()
 {
-	TargetYaw = -90.0f;
-	TargetPitch = FMath::Clamp(-16.0f, MinPitch, MaxPitch);
-	TargetArmLength = FMath::Clamp(175.0f, MinArmLength, MaxArmLength);
-	TargetPivotLocation = FVector(0.0f, 15.0f, 22.0f);
+	// Leave the inspection targets untouched so V restores the exact board framing.
+	bWalking = true;
+	WalkRoomOffset = GetRoomOffset();
+	const bool bApartment = Bench.IsValid() && Bench->GetWorkspace() == EWorkbenchWorkspace::Lviv;
+	CurrentYaw = -90.0f;
+	CurrentPitch = bApartment ? -21.0f : -12.0f;
+	CurrentArmLength = 0.0f;
+	CurrentPivotLocation = WalkRoomOffset + (bApartment ? FVector(0, 132, 87) : FVector(0, 132, 87));
+	WorkbenchCamera->SetFieldOfView(bApartment ? 100.0f : 85.0f);
+	MagnifierCapture->bCaptureEveryFrame = false;
+	ApplyCameraTransform();
+}
+
+void AWorkbenchCameraPawn::ReturnToBench()
+{
+	if (!bWalking)
+	{
+		return;
+	}
+	bWalking = false;
+	CurrentYaw = TargetYaw;
+	CurrentPitch = TargetPitch;
+	CurrentArmLength = TargetArmLength;
+	CurrentPivotLocation = TargetPivotLocation;
+	WorkbenchCamera->SetFieldOfView(45.0f);
+	MagnifierCapture->bCaptureEveryFrame = MagnifierRenderTarget != nullptr;
+	ApplyCameraTransform();
+}
+
+void AWorkbenchCameraPawn::Walk(const FVector2D& Axis, float DeltaTime, const AActor* Board)
+{
+	if (!bWalking || Axis.IsNearlyZero())
+	{
+		return;
+	}
+
+	const FVector LocalMove = FVector(Axis.Y, Axis.X, 0).GetClampedToMaxSize(1.0);
+	FVector Move = FRotator(0, CurrentYaw, 0).RotateVector(LocalMove) * (150.0f * DeltaTime);
+
+	// Sweep from just above the floor to head height. Slide along the first obstacle,
+	// then stop at a second one so even a long frame cannot carry us through a corner.
+	const FCollisionShape Body = FCollisionShape::MakeCapsule(24.0f, 79.0f);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(WorkbenchWalk), false, this);
+	// Imported board components have picking volumes that can extend beyond the desk.
+	Params.AddIgnoredActor(Board);
+	for (int32 Pass = 0; Pass < 2 && !Move.IsNearlyZero(); ++Pass)
+	{
+		const FVector Centre = CurrentPivotLocation - FVector(0, 0, 74);
+		FHitResult Hit;
+		if (!GetWorld()->SweepSingleByChannel(Hit, Centre, Centre + Move, FQuat::Identity, ECC_Pawn, Body, Params))
+		{
+			CurrentPivotLocation += Move;
+			break;
+		}
+		// Leave a millimetre of clearance so a tangent sweep can leave the contact.
+		const FVector Normal = Hit.Normal.GetSafeNormal2D();
+		CurrentPivotLocation += Move * Hit.Time + Normal * (Hit.PenetrationDepth + 0.1f);
+		Move = FVector::VectorPlaneProject(Move * (1.0 - Hit.Time), Normal);
+	}
 }
 
 void AWorkbenchCameraPawn::FocusOnPoint(const FVector& WorldPoint, float OptionalArmLength)
@@ -203,7 +291,20 @@ void AWorkbenchCameraPawn::ApplyCameraTransform()
 
 	if (CameraBoom)
 	{
-		CameraBoom->TargetArmLength = CurrentArmLength;
-		CameraBoom->SetRelativeRotation(FRotator(CurrentPitch, CurrentYaw, 0.0f));
+		const FRotator Rotation(CurrentPitch, CurrentYaw, 0);
+		// Bound the inspection boom to the room even when panning at maximum zoom-out.
+		const FVector Offset = -Rotation.Vector() * CurrentArmLength;
+		const FBox Room = FBox(FVector(-186, -155, -70), FVector(186, 155, 152)).ShiftBy(GetRoomOffset());
+		double Fraction = 1.0;
+		for (int32 Axis = 0; Axis < 3; ++Axis)
+		{
+			if (!FMath::IsNearlyZero(Offset[Axis]))
+			{
+				const double Limit = Offset[Axis] > 0 ? Room.Max[Axis] : Room.Min[Axis];
+				Fraction = FMath::Min(Fraction, (Limit - CurrentPivotLocation[Axis]) / Offset[Axis]);
+			}
+		}
+		CameraBoom->TargetArmLength = CurrentArmLength * FMath::Max(0.0, Fraction);
+		CameraBoom->SetRelativeRotation(Rotation);
 	}
 }

@@ -11,9 +11,10 @@ class USpringArmComponent;
 class UCameraComponent;
 class USceneCaptureComponent2D;
 class UTextureRenderTarget2D;
+class AWorkbenchBenchActor;
 
 /**
- * Orbit, pan, and zoom inspection camera pawn centered on the workbench ESD mat.
+ * Board inspection camera and standing first-person room view.
  * Uses a spring arm with smooth exponential interpolation for tactile macro inspection.
  */
 UCLASS(Blueprintable)
@@ -44,6 +45,10 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Workbench Camera")
 	void SetRoomOverviewView();
+
+	bool IsWalking() const { return bWalking; }
+	void ReturnToBench();
+	void Walk(const FVector2D& Axis, float DeltaTime, const AActor* Board);
 
 	UFUNCTION(BlueprintCallable, Category = "Workbench Camera")
 	void FocusOnPoint(const FVector& WorldPoint, float OptionalArmLength = -1.0f);
@@ -86,7 +91,7 @@ public:
 	float MinPitch = -86.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Workbench Camera|Limits")
-	float MaxPitch = 20.0f;
+	float MaxPitch = -6.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Workbench Camera|Limits")
 	float MinArmLength = 8.0f;
@@ -123,6 +128,9 @@ protected:
 
 private:
 	void ApplyCameraTransform();
+	FVector GetRoomOffset() const;
+	TWeakObjectPtr<AWorkbenchBenchActor> Bench;
+	FVector WalkRoomOffset = FVector::ZeroVector;
 
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<USceneComponent> FocusPivot;
@@ -139,6 +147,7 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UTextureRenderTarget2D> MagnifierRenderTarget;
 
+	bool bWalking = false;
 	float CurrentMagnifierZoom = 6.0f;
 
 	float TargetYaw = -90.0f;

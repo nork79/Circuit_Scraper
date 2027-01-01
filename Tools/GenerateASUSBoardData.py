@@ -46,9 +46,34 @@ def make_outline():
     ]
 
 
+THT_CATS = {
+    "asus_atx24", "asus_eps8", "asus_ddr5", "asus_pcie_x16",
+    "asus_pcie_x1", "asus_sata", "asus_usb_header", "asus_solid_cap",
+}
+
+
 def add_comp(comps, ref, value, category, cx, cy, rot_deg=0.0, resistance_ohms=0.0, pins=None, footprint="ASUS_SMD"):
     if pins is None:
         pins = []
+    is_tht = category in THT_CATS
+    enriched_pins = []
+    for p in pins:
+        ep = dict(p)
+        if is_tht:
+            min_dim = min(float(ep.get("w_cm", 0.16)), float(ep.get("h_cm", 0.16)))
+            drill_cm = round(min_dim * 0.5, 4)
+            ep.setdefault("pad_type", "thru_hole")
+            ep.setdefault("pad_shape", "rect" if str(ep.get("pin", "")) == "1" else "circle")
+            ep.setdefault("pad_rot_deg", round(rot_deg, 2))
+            ep.setdefault("drill_w_cm", drill_cm)
+            ep.setdefault("drill_h_cm", drill_cm)
+        else:
+            ep.setdefault("pad_type", "smd")
+            ep.setdefault("pad_shape", "rect")
+            ep.setdefault("pad_rot_deg", round(rot_deg, 2))
+            ep.setdefault("drill_w_cm", 0.0)
+            ep.setdefault("drill_h_cm", 0.0)
+        enriched_pins.append(ep)
     comps.append({
         "ref": ref,
         "value": value,
@@ -61,7 +86,7 @@ def add_comp(comps, ref, value, category, cx, cy, rot_deg=0.0, resistance_ohms=0
         "rot_deg": round(rot_deg, 2),
         "use_json_rot": True,
         "resistance_ohms": float(resistance_ohms),
-        "pins": pins,
+        "pins": enriched_pins,
     })
 
 

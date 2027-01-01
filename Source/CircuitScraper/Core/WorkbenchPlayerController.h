@@ -10,14 +10,15 @@
 class UInputMappingContext;
 class UInputAction;
 class AWorkbenchCameraPawn;
+class AWorkbenchBenchActor;
 class AMotherboardActor;
 class AMultimeterActor;
 class ADesolderToolsActor;
 struct FInputActionValue;
 
 /**
- * Enhanced Input player controller for the Tokyo electronics repair bench.
- * Supports smooth camera orbit/pan/zoom/room-overview, [1] Inspect mode,
+ * Enhanced Input player controller for the electronics repair bench.
+ * Supports smooth camera orbit/pan/zoom and first-person walking, [1] Inspect mode,
  * and [2] Multimeter probing mode with live readings, dial cycling, and COM probe placement.
  */
 UCLASS()
@@ -41,6 +42,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Workbench|Lighting")
 	void ToggleBrightnessDrawer();
+
+	AWorkbenchBenchActor* GetWorkbench() const;
+	void SaveWorkspaceSettings() const;
 
 	UFUNCTION(BlueprintCallable, Category = "Workbench|Multimeter")
 	void SetMultimeterMode(EMultimeterMode NewMode);
@@ -150,6 +154,9 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	TObjectPtr<UInputMappingContext> WorkbenchMappingContext;
 
+	UPROPERTY(Transient)
+	TObjectPtr<UInputMappingContext> WalkMappingContext;
+
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	TObjectPtr<UInputAction> IA_OrbitHold;
 
@@ -176,6 +183,9 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	TObjectPtr<UInputAction> IA_RoomView;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Input")
+	TObjectPtr<UInputAction> IA_Settings;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	TObjectPtr<UInputAction> IA_InspectClick;
@@ -262,6 +272,9 @@ private:
 	void OnResetBoard();
 	void OnTopDownView();
 	void OnRoomView();
+	void SetWalkInput(bool bWalking);
+	void SetPointerMode(bool bFreeLook);
+	EWorkbenchToolMode PreviousBenchTool = EWorkbenchToolMode::Inspect;
 	void OnInspectClick();
 	void OnInspectClickReleased();
 	void OnFocusSelected();
@@ -319,6 +332,9 @@ private:
 	FBoardInspectionInfo SelectedInfo;
 
 	float SceneBrightness = 1.0f;
+
+	UPROPERTY(Transient)
+	mutable TWeakObjectPtr<AWorkbenchBenchActor> CachedWorkbench;
 
 	UPROPERTY(Transient)
 	mutable TWeakObjectPtr<AMotherboardActor> CachedMotherboard;
